@@ -321,6 +321,25 @@ class IpsWorkflowTest extends TestCase
         (new IpsWorkflowService($repo))->execute('event', $this->input(['event'=>'EMG','expected_event_cd'=>35]));
     }
 
+    public function test_same_office_sack_receipt_registers_only_event_32(): void
+    {
+        $repo = $this->repository($this->item([
+            'EVT_TYPE_CD' => 13, 'STATE_IND_CD' => 6, 'NEXT_OFFICE_CD' => 1, 'RECEIPT_OFFICE_CDS' => [1],
+        ]), 'EMG');
+        $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => 1]);
+        $repo->shouldReceive('callProcedure')->once()->with('SP_SET_MAILITM', Mockery::on(fn ($parameters) =>
+            $parameters['EventType'] === 32 && $parameters['Office'] === 1 && $parameters['NextOffice'] === null
+        ));
+        $repo->shouldReceive('verifyWrite')->once();
+
+        $result = (new IpsWorkflowService($repo))->execute('event', $this->input([
+            'event' => 'EMG', 'expected_event_cd' => 13, 'actor_user_pid' => 73, 'physical_receipt_confirmed' => true,
+        ]));
+
+        $this->assertSame(32, $result['event_cd']);
+        $this->assertSame(1, $result['office_cd']);
+    }
+
     public function test_wrong_linked_actor_office_never_writes(): void
     {
         $repo = $this->repository($this->item());

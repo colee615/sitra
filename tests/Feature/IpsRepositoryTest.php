@@ -19,10 +19,11 @@ class IpsRepositoryTest extends TestCase
         $db->statement("ATTACH DATABASE ':memory:' AS dbo");
         $db->statement('CREATE TABLE dbo.L_MAILITMS (MAILITM_PID TEXT, MAILITM_FID TEXT, MAILITM_LOCAL_ID TEXT, MAILITM_WEIGHT NUMERIC, ORIG_COUNTRY_CD TEXT, DEST_COUNTRY_CD TEXT, STATE_IND_CD INTEGER, EVT_TYPE_CD INTEGER, EVT_GMT_DT TEXT, EVT_OFFICE_CD INTEGER, POSTAL_STATUS_CD INTEGER)');
         $db->statement('CREATE TABLE dbo.C_EVENT_TYPES (EVENT_TYPE_CD INTEGER, EVENT_TYPE_NM TEXT)');
-        $db->statement('CREATE TABLE dbo.N_OWN_OFFICES (OWN_OFFICE_CD INTEGER, OFFICE_NM TEXT)');
-        $db->statement('CREATE TABLE dbo.L_MAILITM_EVENTS (MAILITM_PID TEXT, EVENT_TYPE_CD INTEGER, EVENT_GMT_DT TEXT, EVENT_LOCAL_OFFSET INTEGER, EVENT_OFFICE_CD INTEGER, NEXT_OFFICE_CD INTEGER)');
+        $db->statement("CREATE TABLE dbo.N_OWN_OFFICES (OWN_OFFICE_CD INTEGER, OFFICE_NM TEXT, OFFICE_FCD TEXT, VALID_IND TEXT DEFAULT '1')");
+        $db->statement('CREATE TABLE dbo.L_MAILITM_EVENTS (MAILITM_PID TEXT, EVENT_TYPE_CD INTEGER, EVENT_GMT_DT TEXT, EVENT_LOCAL_OFFSET INTEGER, EVENT_OFFICE_CD INTEGER, NEXT_OFFICE_CD INTEGER, CUSTOMS_RELEASE_STATUS_CD TEXT)');
         $db->statement('CREATE TABLE dbo.L_MAILITM_CUSTOMERS (MAILITM_PID TEXT, SENDER_PAYEE_IND TEXT, CUSTOMER_NAME TEXT, CUSTOMER_FORENAME TEXT, CUSTOMER_PHONE_NO TEXT, CUSTOMER_CITY TEXT, CUSTOMER_ADDRESS TEXT)');
-        $db->table('dbo.N_OWN_OFFICES')->insert(['OWN_OFFICE_CD' => 1, 'OFFICE_NM' => 'Oficina de prueba']);
+        $db->statement('CREATE TABLE dbo.L_MAILITM_DELIV_INFOS (MAILITM_PID TEXT, EVENT_TYPE_CD INTEGER, EVENT_GMT_DT TEXT, DELIVERY_AGENT_CD TEXT)');
+        $db->table('dbo.N_OWN_OFFICES')->insert(['OWN_OFFICE_CD' => 1, 'OFFICE_NM' => 'Oficina de prueba', 'OFFICE_FCD' => 'BOLPBA']);
         foreach ([32, 37, 61, 74, 75] as $code) {
             $db->table('dbo.C_EVENT_TYPES')->insert(['EVENT_TYPE_CD' => $code, 'EVENT_TYPE_NM' => 'Evento '.$code]);
         }
@@ -156,6 +157,12 @@ class IpsRepositoryTest extends TestCase
         $this->assertSame(['EMG'], $destination['data'][0]['allowed_actions']);
         $this->assertSame([], $this->ips->packages(['status' => 'pending', 'office_cd' => 1, 'q' => 'SACK'])['data']);
         $this->assertSame([], $this->ips->packages(['status' => 'pending', 'office_cd' => 3, 'q' => 'SACK'])['data']);
+
+        $db->table('dbo.L_MAILITM_EVENTS')->where('MAILITM_PID', 'SACK')->update(['NEXT_OFFICE_CD' => 1]);
+        $sameOffice = $this->ips->packages(['status' => 'reception', 'office_cd' => 1, 'q' => 'SACK']);
+        $this->assertSame(['SACK'], array_column($sameOffice['data'], 'codigo'));
+        $this->assertSame(['EMG'], $sameOffice['data'][0]['allowed_actions']);
+        $this->assertSame([], $this->ips->packages(['status' => 'reception', 'office_cd' => 2, 'q' => 'SACK'])['data']);
     }
 
     public function test_technical_update_preserves_operational_stage_and_expected_event(): void

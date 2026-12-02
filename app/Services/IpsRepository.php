@@ -167,8 +167,8 @@ class IpsRepository
             $query->where(function ($destination) use ($destinationCountry) {
                 $destination->where('m.DEST_COUNTRY_CD', $destinationCountry)
                     ->orWhere(function ($inferred) use ($destinationCountry) {
-                        $inferred->whereRaw("LTRIM(RTRIM(ISNULL(m.DEST_COUNTRY_CD, ''))) = ''")
-                            ->whereRaw("UPPER(LTRIM(RTRIM(ISNULL(m.ORIG_COUNTRY_CD, '')))) NOT IN ('', ?)", [$destinationCountry])
+                        $inferred->whereRaw("LTRIM(RTRIM(COALESCE(m.DEST_COUNTRY_CD, ''))) = ''")
+                            ->whereRaw("UPPER(LTRIM(RTRIM(COALESCE(m.ORIG_COUNTRY_CD, '')))) NOT IN ('', ?)", [$destinationCountry])
                             ->whereExists(function ($inbound) {
                                 $inbound->selectRaw('1')->from('dbo.L_MAILITM_EVENTS as inbound')
                                     ->join('dbo.N_OWN_OFFICES as inbound_office', 'inbound_office.OWN_OFFICE_CD', '=', 'inbound.EVENT_OFFICE_CD')
@@ -273,7 +273,13 @@ class IpsRepository
                     $q->whereNotIn(DB::raw('COALESCE(op.EVENT_TYPE_CD, m.EVT_TYPE_CD)'), [13, 35, 72])
                         ->orWhere(function ($inbound) use ($office) {
                             $inbound->where('op.NEXT_OFFICE_CD', $office)
-                                ->whereRaw('COALESCE(op.EVENT_OFFICE_CD, m.EVT_OFFICE_CD) <> ?', [$office]);
+                                ->where(function ($route) use ($office) {
+                                    $route->whereRaw('COALESCE(op.EVENT_OFFICE_CD, m.EVT_OFFICE_CD) <> ?', [$office])
+                                        ->orWhere(function ($sack) {
+                                            $sack->whereRaw('COALESCE(op.EVENT_TYPE_CD, m.EVT_TYPE_CD) = ?', [13])
+                                                ->where('m.STATE_IND_CD', 6);
+                                        });
+                                });
                         });
                 });
             }

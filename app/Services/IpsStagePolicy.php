@@ -131,7 +131,6 @@ class IpsStagePolicy
                 return ['EIB'];
             }
             if ($event === 13 && $state === 6
-                && $currentOffice !== $office
                 && in_array($office, $package['receipt_office_cds'] ?? [], true)) {
                 return ['EMG'];
             }
