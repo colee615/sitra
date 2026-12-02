@@ -1361,7 +1361,7 @@ class IpsRepository
                 throw new IpsOperationException('IPS no confirmó la oficina de ruta del evento. Operación revertida.', 502);
             }
         }
-        if ($expectedReceptaclePid !== null && (string) ($row->EVT_RECPTCL_PID ?? '') !== $expectedReceptaclePid) {
+        if ($expectedReceptaclePid !== null && strcasecmp(trim((string) ($row->EVT_RECPTCL_PID ?? '')), trim($expectedReceptaclePid)) !== 0) {
             throw new IpsOperationException('IPS no confirmó que el paquete quedó asociado al envase recibido.', 502);
         }
         if ($expectedConditionCd !== null) {

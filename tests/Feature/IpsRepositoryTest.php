@@ -17,8 +17,8 @@ class IpsRepositoryTest extends TestCase
         config(['database.connections.ips_fixture' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''], 'ips.connection' => 'ips_fixture']);
         $db = DB::connection('ips_fixture');
         $db->statement("ATTACH DATABASE ':memory:' AS dbo");
-        $db->statement('CREATE TABLE dbo.L_MAILITMS (MAILITM_PID TEXT, MAILITM_FID TEXT, MAILITM_LOCAL_ID TEXT, MAILITM_WEIGHT NUMERIC, ORIG_COUNTRY_CD TEXT, DEST_COUNTRY_CD TEXT, STATE_IND_CD INTEGER, EVT_TYPE_CD INTEGER, EVT_GMT_DT TEXT, EVT_OFFICE_CD INTEGER, POSTAL_STATUS_CD INTEGER)');
-        $db->statement('CREATE TABLE dbo.C_EVENT_TYPES (EVENT_TYPE_CD INTEGER, EVENT_TYPE_NM TEXT)');
+        $db->statement('CREATE TABLE dbo.L_MAILITMS (MAILITM_PID TEXT, MAILITM_FID TEXT, MAILITM_LOCAL_ID TEXT, MAILITM_WEIGHT NUMERIC, ORIG_COUNTRY_CD TEXT, DEST_COUNTRY_CD TEXT, STATE_IND_CD INTEGER, EVT_TYPE_CD INTEGER, EVT_GMT_DT TEXT, EVT_OFFICE_CD INTEGER, POSTAL_STATUS_CD INTEGER, EVT_RECPTCL_PID TEXT)');
+        $db->statement('CREATE TABLE dbo.C_EVENT_TYPES (EVENT_TYPE_CD INTEGER, EVENT_TYPE_NM TEXT, RESULT_STATE_IND_CD INTEGER)');
         $db->statement("CREATE TABLE dbo.N_OWN_OFFICES (OWN_OFFICE_CD INTEGER, OFFICE_NM TEXT, OFFICE_FCD TEXT, VALID_IND TEXT DEFAULT '1')");
         $db->statement('CREATE TABLE dbo.L_MAILITM_EVENTS (MAILITM_PID TEXT, EVENT_TYPE_CD INTEGER, EVENT_GMT_DT TEXT, EVENT_LOCAL_OFFSET INTEGER, EVENT_OFFICE_CD INTEGER, NEXT_OFFICE_CD INTEGER, CUSTOMS_RELEASE_STATUS_CD TEXT)');
         $db->statement('CREATE TABLE dbo.L_MAILITM_CUSTOMERS (MAILITM_PID TEXT, SENDER_PAYEE_IND TEXT, CUSTOMER_NAME TEXT, CUSTOMER_FORENAME TEXT, CUSTOMER_PHONE_NO TEXT, CUSTOMER_CITY TEXT, CUSTOMER_ADDRESS TEXT)');
@@ -113,6 +113,25 @@ class IpsRepositoryTest extends TestCase
     {
         $this->expectException(\App\Exceptions\IpsOperationException::class);
         $this->ips->verifyWrite('PICKUP', 37, '2026-01-01 12:00:00', 'Receptor');
+    }
+
+    public function test_customs_return_accepts_the_same_receptacle_uuid_regardless_of_case(): void
+    {
+        $db = DB::connection('ips_fixture');
+        $date = '2026-01-02 12:00:00';
+        $receptacle = '11111111-2222-4222-A222-ABCDEFABCDEF';
+        $db->table('dbo.C_EVENT_TYPES')->insert(['EVENT_TYPE_CD' => 38, 'RESULT_STATE_IND_CD' => 0]);
+        $db->table('dbo.L_MAILITMS')->where('MAILITM_PID', 'OFFICE')->update([
+            'EVT_TYPE_CD' => 38, 'EVT_GMT_DT' => $date, 'EVT_RECPTCL_PID' => $receptacle,
+        ]);
+        $db->table('dbo.L_MAILITM_EVENTS')->insert([
+            'MAILITM_PID' => 'OFFICE', 'EVENT_TYPE_CD' => 38, 'EVENT_GMT_DT' => $date,
+        ]);
+
+        $this->ips->verifyWrite('OFFICE', 38, $date, null, expectedReceptaclePid: strtolower($receptacle));
+
+        $this->expectExceptionMessage('IPS no confirmó que el paquete quedó asociado al envase recibido.');
+        $this->ips->verifyWrite('OFFICE', 38, $date, null, expectedReceptaclePid: '22222222-2222-4222-a222-abcdefabcdef');
     }
 
     protected function tearDown(): void
