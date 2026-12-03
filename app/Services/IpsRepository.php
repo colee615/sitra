@@ -1171,7 +1171,8 @@ class IpsRepository
                 && (int) ($op?->EVENT_OFFICE_CD ?? -1) === (int) ($previousOperational?->NEXT_OFFICE_CD ?? -2)
                 && (int) ($previousOperational?->EVENT_TYPE_CD ?? 0) === 1251
                 && (int) ($previousOperational?->EVENT_OFFICE_CD ?? -1) !== (int) ($op?->EVENT_OFFICE_CD ?? -2);
-            $row->CUSTOMS_RELEASE_STATUS_CD = $currentEvent?->CUSTOMS_RELEASE_STATUS_CD;
+            $customsEvent = (int) ($op?->EVENT_TYPE_CD ?? 0) === 34 ? $op : $currentEvent;
+            $row->CUSTOMS_RELEASE_STATUS_CD = $customsEvent->CUSTOMS_RELEASE_STATUS_CD ?? null;
         }
 
         foreach ($rows as $row) {

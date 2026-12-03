@@ -3,7 +3,9 @@
 namespace Tests\Feature;
 
 use App\Services\IpsRepository;
+use App\Services\IpsStagePolicy;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class IpsRepositoryTest extends TestCase
@@ -200,5 +202,43 @@ class IpsRepositoryTest extends TestCase
         $this->assertSame(['OFFICE'], array_column($workflowPackage['data'], 'codigo'));
         $this->assertSame(61, $workflowPackage['data'][0]['event_cd']);
         $this->assertSame(32, $workflowPackage['data'][0]['operational_event_cd']);
+    }
+
+    public static function destinationCustomsResults(): array
+    {
+        return [
+            'legacy record without code' => [null, ['CUSTOMS_RETURN']],
+            'authorized import' => ['IA9', ['CUSTOMS_RETURN']],
+            'result without release authorization' => ['ZZZ', []],
+        ];
+    }
+
+    #[DataProvider('destinationCustomsResults')]
+    public function test_destination_customs_uses_the_recorded_outcome_after_a_technical_update(?string $status, array $actions): void
+    {
+        $db = DB::connection('ips_fixture');
+        $db->table('dbo.L_MAILITMS')->where('MAILITM_PID', 'OFFICE')->update([
+            'EVT_TYPE_CD' => 61, 'STATE_IND_CD' => 1,
+        ]);
+        foreach ([
+            [1251, '2025-12-30 12:00:00', 2, 1, null],
+            [34, '2025-12-31 12:00:00', 1, null, $status],
+            [61, '2026-01-01 12:00:00', 1, null, null],
+        ] as [$event, $date, $office, $nextOffice, $eventStatus]) {
+            $db->table('dbo.L_MAILITM_EVENTS')->insert([
+                'MAILITM_PID' => 'OFFICE', 'EVENT_TYPE_CD' => $event, 'EVENT_GMT_DT' => $date,
+                'EVENT_OFFICE_CD' => $office, 'NEXT_OFFICE_CD' => $nextOffice,
+                'CUSTOMS_RELEASE_STATUS_CD' => $eventStatus,
+            ]);
+        }
+
+        $package = $this->ips->packages(['q' => 'OFFICE', 'office_cd' => 1])['data'][0];
+        $this->assertSame(61, $package['event_cd']);
+        $this->assertSame(34, $package['operational_event_cd']);
+        $this->assertTrue($package['destination_customs_route']);
+        $this->assertSame($status, $package['customs_release_status_cd']);
+        $this->assertSame($actions, $package['allowed_actions']);
+
+        $this->assertSame([], app(IpsStagePolicy::class)->actions($package, 2));
     }
 }

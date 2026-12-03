@@ -118,10 +118,12 @@ class IpsStagePolicy
                 return ['CUSTOMS_INFO', 'CUSTOMS_RETURN'];
             }
             if ($event === 34 && $state === 1 && $currentOffice === $office) {
-                if (! empty($package['destination_customs_route'])
-                    && ! in_array(strtoupper(trim((string) ($package['customs_release_status_cd'] ?? ''))), self::CUSTOMS_RELEASE_RETURN_STATUSES, true)) {
+                $status = strtoupper(trim((string) ($package['customs_release_status_cd'] ?? '')));
+                if (! empty($package['destination_customs_route']) && $status !== ''
+                    && ! in_array($status, self::CUSTOMS_RELEASE_RETURN_STATUSES, true)) {
                     return [];
                 }
+                // Older event 34 records may omit the outcome code. Event 38 still requires physical confirmation.
                 return ['CUSTOMS_RETURN'];
             }
             if ($event === 38 && $state === 0 && $currentOffice === $office) {

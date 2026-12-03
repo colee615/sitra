@@ -57,7 +57,7 @@ class IpsApiTest extends TestCase
         $ips->shouldReceive('openDomesticReceptaclesFor')->once()->with($item)
             ->andReturn(collect([(object) ['DOM_REC_FID' => 'SACK01']]));
         $connection = Mockery::mock(\Illuminate\Database\Connection::class);
-        $connection->shouldReceive('table->leftJoin->where->orderByDesc->get')->andReturn(collect());
+        $connection->shouldReceive('table->leftJoin->where->orderByDesc->orderByDesc->get')->andReturn(collect());
         $ips->shouldReceive('connection')->andReturn($connection);
         $this->app->instance(IpsRepository::class, $ips);
 
