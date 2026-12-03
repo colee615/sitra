@@ -67,7 +67,8 @@ class IpsWorkflowService
                 $input['signatory'] ?? null,
                 $expectedNextOffice,
                 $expectedReceptaclePid,
-                in_array($input['event'], ['EMR', 'EMD'], true) ? (int) $input['condition_cd'] : null
+                in_array($input['event'], ['EMR', 'EMD'], true) ? (int) $input['condition_cd'] : null,
+                ! empty($input['customs_return_destination_confirmed']) ? $parameters['DestCountry'] : null,
             );
             if ($domesticReceptacle && ! $this->ips->domesticReceptacleLinkExists((string) $domesticReceptacle->DOM_REC_PID, (string) $item->MAILITM_PID)) {
                 throw new IpsOperationException('IPS no confirmÃ³ que el envÃ­o quedÃ³ en la saca nacional. OperaciÃ³n revertida.', 502);
@@ -210,11 +211,21 @@ class IpsWorkflowService
         if ($destinationCountry === '' && ! empty($currentPackage['destination_country_inferred'])) {
             $destinationCountry = (string) $currentPackage['destination_country'];
         }
+        if (! empty($input['customs_return_destination_confirmed'])) {
+            if ($input['event'] !== 'CUSTOMS_RETURN' || $destinationCountry !== ''
+                || ! $stagePolicy->allowsLegacyCustomsReturn($currentPackage, (int) $input['office_cd'])) {
+                throw new IpsOperationException('La confirmación del país de destino no corresponde a esta devolución.', 409);
+            }
+            if (empty($input['physical_receipt_confirmed']) || empty($input['actor_user_pid'])) {
+                throw new IpsOperationException('Confirma la devolución física con el usuario IPS vinculado a la oficina.', 422);
+            }
+            $destinationCountry = config('ips.destination_country');
+        }
         if (in_array($input['event'], $customsEvents, true) && $destinationCountry === '') {
             $destinationCountry = app(CustomsDestinationResolver::class)->forIpsItem($item);
         }
         if ($destinationCountry === config('ips.destination_country') && trim((string) ($item->DEST_COUNTRY_CD ?? '')) === '') {
-            // A verified import-to-domestic history (or CDS declaration) repairs the blank field with the next valid IPS event.
+            // Save the verified destination together with the postal event.
             $item->DEST_COUNTRY_CD = $destinationCountry;
         }
         $unregisteredDestinationReceiptConfirmed = $input['event'] === 'EMG'
@@ -340,14 +351,15 @@ class IpsWorkflowService
             && ! $this->ips->isDeliveryAgentAllowedAtOffice((int) $input['delivery_agent_cd'], (int) $input['office_cd'])) {
             throw new IpsOperationException('El cartero no está vigente o no pertenece a la regional de esta oficina.', 422);
         }
-        $destinationCustomsReturn = $input['event'] === 'CUSTOMS_RETURN'
-            && $item
-            && (bool) ($this->ips->present($item)['destination_customs_route'] ?? false);
         if (in_array($input['event'], ['EMR', 'EMD'], true) && ! empty($input['receptacle_pid'])) {
             $this->ips->assertOpenInboundReceptacle((string) $input['receptacle_pid'], (int) $input['office_cd']);
         }
-        if ($input['event'] === 'CUSTOMS_RETURN' && ! $destinationCustomsReturn && ! empty($input['receptacle_pid'])) {
-            $this->ips->assertOpenInboundReceptacle((string) $input['receptacle_pid'], (int) $input['office_cd']);
+        if ($input['event'] === 'CUSTOMS_RETURN' && ! empty($input['receptacle_pid'])) {
+            $package = $item ? $this->ips->present($item) : [];
+            if (empty($package['destination_customs_route'])
+                && ! app(IpsStagePolicy::class)->allowsLegacyCustomsReturn($package, (int) $input['office_cd'])) {
+                $this->ips->assertOpenInboundReceptacle((string) $input['receptacle_pid'], (int) $input['office_cd']);
+            }
         }
     }
 

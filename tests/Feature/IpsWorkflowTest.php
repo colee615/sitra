@@ -118,7 +118,7 @@ class IpsWorkflowTest extends TestCase
             $p['EventLocalOffset'] == -4 && $p['Signatory'] === 'Receptor' &&
             $p['Weight'] === '1.250' && $p['DelivInfoValid'] === '1' && (int) $p['StateInd'] === 5
         ));
-        $repo->shouldReceive('verifyWrite')->once()->with('11111111-1111-4111-8111-111111111111', 37, '2026-01-02 16:00:00', 'Receptor', null, null, null);
+        $repo->shouldReceive('verifyWrite')->once()->with('11111111-1111-4111-8111-111111111111', 37, '2026-01-02 16:00:00', 'Receptor', null, null, null, null);
         $result = (new IpsWorkflowService($repo))->execute('event', $this->input());
         $this->assertSame(37, $result['event_cd']);
         $this->assertSame('2026-01-02T16:00:00+00:00', $result['event_at']);
@@ -132,7 +132,7 @@ class IpsWorkflowTest extends TestCase
             $p['Office'] === 1 && $p['EventGmtDt'] === '2026-01-02 16:00:00' &&
             $p['DelivLocation'] === 'LA PAZ LC/AO' && $p['Signatory'] === null
         ));
-        $repo->shouldReceive('verifyWrite')->once()->with('11111111-1111-4111-8111-111111111111', 37, '2026-01-02 16:00:00', null, null, null, null);
+        $repo->shouldReceive('verifyWrite')->once()->with('11111111-1111-4111-8111-111111111111', 37, '2026-01-02 16:00:00', null, null, null, null, null);
 
         $result = (new IpsWorkflowService($repo))->execute('event', ['codigo' => 'TEST01', 'event' => 'EMI']);
 
@@ -170,6 +170,29 @@ class IpsWorkflowTest extends TestCase
         $repo->shouldNotReceive('callProcedure');
         $this->expectExceptionMessage('Primero debes recibir');
         (new IpsWorkflowService($repo))->execute('event', $this->input(['expected_event_cd' => 31]));
+    }
+
+    public function test_legacy_customs_return_saves_the_confirmed_country_and_preserves_the_receptacle(): void
+    {
+        $receptacle = '0c1f439a-c4be-4a45-9d19-d3c540ae116a';
+        $item = $this->item([
+            'EVT_TYPE_CD' => 34, 'STATE_IND_CD' => 1, 'DEST_COUNTRY_CD' => null,
+            'LEGACY_CUSTOMS_RETURN' => true, 'EVT_RECPTCL_PID' => strtoupper($receptacle),
+        ]);
+        $repo = $this->repository($item, 'CUSTOMS_RETURN');
+        $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => 1]);
+        $repo->shouldNotReceive('assertOpenInboundReceptacle');
+        $repo->shouldReceive('callProcedure')->once()->with('SP_SET_MAILITM', Mockery::on(fn ($p) =>
+            $p['EventType'] === 38 && $p['DestCountry'] === 'BO' && $p['ReceptaclePId'] === $receptacle
+        ));
+        $repo->shouldReceive('verifyWrite')->once()->with($item->MAILITM_PID, 38, '2026-01-02 16:00:00', 'Receptor', null, $receptacle, null, 'BO');
+
+        $result = (new IpsWorkflowService($repo))->execute('event', $this->input([
+            'event' => 'CUSTOMS_RETURN', 'expected_event_cd' => 34, 'receptacle_pid' => $receptacle,
+            'actor_user_pid' => 73, 'physical_receipt_confirmed' => true, 'customs_return_destination_confirmed' => true,
+        ]));
+
+        $this->assertSame(38, $result['event_cd']);
     }
 
     public function test_delivery_in_another_office_is_rejected(): void

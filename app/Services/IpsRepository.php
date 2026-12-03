@@ -1171,6 +1171,11 @@ class IpsRepository
                 && (int) ($op?->EVENT_OFFICE_CD ?? -1) === (int) ($previousOperational?->NEXT_OFFICE_CD ?? -2)
                 && (int) ($previousOperational?->EVENT_TYPE_CD ?? 0) === 1251
                 && (int) ($previousOperational?->EVENT_OFFICE_CD ?? -1) !== (int) ($op?->EVENT_OFFICE_CD ?? -2);
+            $row->LEGACY_CUSTOMS_RETURN = (int) ($op?->EVENT_TYPE_CD ?? 0) === 34
+                && (int) ($previousOperational?->EVENT_TYPE_CD ?? 0) === 31
+                && $originCountry !== '' && $originCountry !== config('ips.destination_country')
+                && str_starts_with(strtoupper(trim((string) ($offices->get($op->EVENT_OFFICE_CD)?->OFFICE_FCD ?? ''))), 'BO')
+                && str_starts_with(strtoupper(trim((string) ($offices->get($previousOperational->EVENT_OFFICE_CD)?->OFFICE_FCD ?? ''))), 'BO');
             $customsEvent = (int) ($op?->EVENT_TYPE_CD ?? 0) === 34 ? $op : $currentEvent;
             $row->CUSTOMS_RELEASE_STATUS_CD = $customsEvent->CUSTOMS_RELEASE_STATUS_CD ?? null;
         }
@@ -1218,6 +1223,7 @@ class IpsRepository
             'dutiable_ind' => $item->DUTIABLE_IND ?? null,
             'customs_release_status_cd' => isset($item->CUSTOMS_RELEASE_STATUS_CD) ? trim((string) $item->CUSTOMS_RELEASE_STATUS_CD) : null,
             'destination_customs_route' => (bool) ($item->DESTINATION_CUSTOMS_ROUTE ?? false),
+            'legacy_customs_return' => (bool) ($item->LEGACY_CUSTOMS_RETURN ?? false),
             'postal_status_cd' => isset($item->POSTAL_STATUS_CD) ? (int) $item->POSTAL_STATUS_CD : null,
             'id' => $item->MAILITM_PID,
             'codigo' => trim($item->MAILITM_FID),
@@ -1341,7 +1347,8 @@ class IpsRepository
         ?string $signatory,
         ?int $expectedNextOffice = null,
         ?string $expectedReceptaclePid = null,
-        ?int $expectedConditionCd = null
+        ?int $expectedConditionCd = null,
+        ?string $expectedDestinationCountry = null
     ): void
     {
         $db = $this->connection();
@@ -1354,6 +1361,9 @@ class IpsRepository
         $expectedState = $db->table('dbo.C_EVENT_TYPES')->where('EVENT_TYPE_CD', $event)->value('RESULT_STATE_IND_CD');
         if ($expectedState !== null && (int) $row->STATE_IND_CD !== (int) $expectedState) {
             throw new IpsOperationException('IPS no confirmó el estado resultante del evento. Operación revertida.', 502);
+        }
+        if ($expectedDestinationCountry !== null && trim((string) $row->DEST_COUNTRY_CD) !== $expectedDestinationCountry) {
+            throw new IpsOperationException('IPS no confirmó el país de destino. Operación revertida.', 502);
         }
         if ($expectedNextOffice !== null) {
             $eventRow = $db->table('dbo.L_MAILITM_EVENTS')->where('MAILITM_PID', $pid)
