@@ -89,6 +89,8 @@ class IpsStagePolicy
         $state = $package['state_cd'];
         $currentOffice = (int) ($package['operational_office_cd'] ?? $package['office_cd']);
         $next = $package['next_office_cd'] ?? null;
+        $customsReturnOffices = array_map('intval', (array) ($package['customs_return_office_cds'] ?? []));
+        $customsReturnAtOffice = in_array($office, $customsReturnOffices, true);
         if ($unregisteredDestinationReceiptConfirmed
             && $office > 0
             && $this->isUnregisteredDestinationReceiptCandidate($package)) {
@@ -109,8 +111,8 @@ class IpsStagePolicy
                 return ['EDN', 'CUSTOMS_PRESENT'];
             }
             if ($event === 1251 && $state === 1 && $currentOffice === $office) {
-                // An item observed by Customs may return only from the open sack/office that holds it.
-                return ['CUSTOMS_RETURN'];
+                // The return belongs to the office where the associated sack is open.
+                return $customsReturnAtOffice ? ['CUSTOMS_RETURN'] : [];
             }
             if ($event === 1251 && $state === 1 && $currentOffice !== $office && $next !== null && (int) $next === $office) {
                 // A national sack can carry a customs-observed LX item to its destination.
@@ -118,16 +120,21 @@ class IpsStagePolicy
                 return ['CUSTOMS_INFO'];
             }
             if ($event === 31 && $state === 1 && $currentOffice === $office) {
-                return ['CUSTOMS_INFO', 'CUSTOMS_RETURN'];
+                return $customsReturnAtOffice ? ['CUSTOMS_INFO', 'CUSTOMS_RETURN'] : ['CUSTOMS_INFO'];
             }
-            if ($event === 34 && $state === 1 && $currentOffice === $office) {
-                $status = strtoupper(trim((string) ($package['customs_release_status_cd'] ?? '')));
-                if (! empty($package['destination_customs_route']) && $status !== ''
-                    && ! in_array($status, self::CUSTOMS_RELEASE_RETURN_STATUSES, true)) {
-                    return [];
+            if ($event === 34 && $state === 1) {
+                if (! empty($package['destination_customs_route'])) {
+                    $status = strtoupper(trim((string) ($package['customs_release_status_cd'] ?? '')));
+                    if ($currentOffice !== $office
+                        || ($status !== '' && ! in_array($status, self::CUSTOMS_RELEASE_RETURN_STATUSES, true))) {
+                        return [];
+                    }
+
+                    // Older event 34 records may omit the outcome code. Event 38 still requires physical confirmation.
+                    return ['CUSTOMS_RETURN'];
                 }
-                // Older event 34 records may omit the outcome code. Event 38 still requires physical confirmation.
-                return ['CUSTOMS_RETURN'];
+
+                return $customsReturnAtOffice ? ['CUSTOMS_RETURN'] : [];
             }
             if ($event === 38 && $state === 0 && $currentOffice === $office) {
                 return ['EDN', 'EMG'];

@@ -556,6 +556,7 @@ final class CustomsOperationsService
         if (!$item) throw new IpsOperationException('Paquete no encontrado en IPS.', 404);
         $this->ips->enrich(collect([$item]));
         $package = $this->ips->present($item);
+        $package['customs_return_office_cds'] = $this->ips->customsReturnOfficeCds($package['receptacle_pid'] ?? null);
         if (trim((string) ($package['destination_country'] ?? '')) === '') {
             $package['destination_country'] = app(CustomsDestinationResolver::class)->forIpsItem($item);
         }

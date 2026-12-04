@@ -15,7 +15,7 @@ class IpsRepository
         return DB::connection(config('ips.connection'));
     }
 
-    public function catalog(?int $office = null): array
+    public function catalog(?int $office = null, ?string $customsReturnReceptaclePid = null): array
     {
         $db = $this->connection();
         $exchangeOffices = $this->exchangeOfficeCds();
@@ -53,6 +53,9 @@ class IpsRepository
             'customs_release_statuses' => $db->table('dbo.C_CUSTOMS_RELEASE_STATUSES')->orderBy('CUSTOMS_RELEASE_STATUS_CD')->get(['CUSTOMS_RELEASE_STATUS_CD', 'CUSTOMS_RELEASE_STATUS_NM']),
             'open_inbound_receptacles' => $receptacleOffice !== null
                 ? $this->openInboundReceptacles((int) $receptacleOffice)
+                : collect(),
+            'open_customs_return_receptacles' => $office !== null && $customsReturnReceptaclePid !== null
+                ? $this->openCustomsReturnReceptacles((int) $office, $customsReturnReceptaclePid)
                 : collect(),
             'writes_enabled' => config('ips.writes_enabled'),
         ];
@@ -901,6 +904,59 @@ class IpsRepository
         ];
     }
 
+    public function assertOpenCustomsReturnReceptacle(string $pid, int $office): object
+    {
+        $row = $this->connection()->table('dbo.L_RECPTCLS')->where('RECPTCL_PID', $pid)->lockForUpdate()->first();
+        if (! $row || (int) $row->STATE_IND_CD !== 20 || (int) $row->EVT_TYPE_CD !== 131) {
+            throw new IpsOperationException('La saca asociada debe estar abierta en IPS antes de registrar la devolución de Aduana.', 409);
+        }
+        $latest = $this->connection()->table('dbo.L_RECPTCL_EVENTS')->where('RECPTCL_PID', $pid)
+            ->orderByDesc('EVENT_GMT_DT')->orderByDesc('EVENT_TYPE_CD')->first();
+        if (! $latest || (int) $latest->EVENT_TYPE_CD !== 131 || (int) $latest->EVENT_OFFICE_CD !== $office) {
+            throw new IpsOperationException('La saca asociada no está abierta en esta oficina.', 409);
+        }
+
+        return $row;
+    }
+
+    /** Offices where the package's associated inbound sack is currently open. */
+    public function customsReturnOfficeCds(?string $pid): array
+    {
+        $pid = trim((string) $pid);
+        if ($pid === '') {
+            return [];
+        }
+
+        $db = $this->connection();
+        $receptacle = $db->table('dbo.L_RECPTCLS')->where('RECPTCL_PID', $pid)->first(['STATE_IND_CD', 'EVT_TYPE_CD']);
+        if (! $receptacle || (int) $receptacle->STATE_IND_CD !== 20 || (int) $receptacle->EVT_TYPE_CD !== 131) {
+            return [];
+        }
+
+        $latest = $db->table('dbo.L_RECPTCL_EVENTS')->where('RECPTCL_PID', $pid)
+            ->orderByDesc('EVENT_GMT_DT')->orderByDesc('EVENT_TYPE_CD')->first(['EVENT_TYPE_CD', 'EVENT_OFFICE_CD']);
+        if (! $latest || (int) $latest->EVENT_TYPE_CD !== 131) {
+            return [];
+        }
+
+        return [(int) $latest->EVENT_OFFICE_CD];
+    }
+
+    public function openCustomsReturnReceptacles(int $office, string $pid): \Illuminate\Support\Collection
+    {
+        return $this->connection()->table('dbo.L_RECPTCLS as r')
+            ->join('dbo.L_RECPTCL_EVENTS as e', function ($join) use ($office) {
+                $join->on('e.RECPTCL_PID', '=', 'r.RECPTCL_PID')
+                    ->on('e.EVENT_TYPE_CD', '=', 'r.EVT_TYPE_CD')
+                    ->on('e.EVENT_GMT_DT', '=', 'r.EVT_GMT_DT')
+                    ->where('e.EVENT_OFFICE_CD', '=', $office);
+            })
+            ->where('r.RECPTCL_PID', $pid)
+            ->where('r.STATE_IND_CD', 20)->where('r.EVT_TYPE_CD', 131)
+            ->orderBy('r.RECPTCL_FID')
+            ->get(['r.RECPTCL_PID', 'r.RECPTCL_FID', 'r.RECPTCL_WEIGHT', 'r.RECPTCL_MAILITMS_NO']);
+    }
+
     public function assertOpenInboundReceptacle(string $pid, int $office): object
     {
         if (! in_array($office, $this->exchangeOfficeCds(), true)) {
@@ -967,6 +1023,7 @@ class IpsRepository
         $this->enrich(collect([$item]));
 
         $package = $this->present($item);
+        $package['customs_return_office_cds'] = $this->customsReturnOfficeCds($package['receptacle_pid'] ?? null);
         $package['operation_office_cds'] = match ($package['operational_event_cd']) {
             30, 35 => [$package['operational_office_cd']],
             13, 1251 => $package['next_office_cd'] ? [(int) $package['next_office_cd']] : [],
@@ -976,6 +1033,12 @@ class IpsRepository
                     ? $package['exchange_office_cds']
                     : [$package['operational_office_cd']],
         };
+        if ($package['operational_event_cd'] === 34
+            && (int) ($package['state_cd'] ?? -1) === 1
+            && empty($package['destination_customs_route'])
+            && $package['customs_return_office_cds'] !== []) {
+            $package['operation_office_cds'] = $package['customs_return_office_cds'];
+        }
         $package['next_offices'] = in_array($package['operational_event_cd'], [30, 38], true)
             ? $this->nextOffices((int) $package['operational_office_cd'])
             : collect();

@@ -146,9 +146,15 @@ class IpsController extends Controller
 
     public function catalog(Request $request, IpsRepository $ips)
     {
-        $filters = $request->validate(['office_cd' => ['nullable', 'integer', 'min:0', 'max:32767']]);
+        $filters = $request->validate([
+            'office_cd' => ['nullable', 'integer', 'min:0', 'max:32767'],
+            'customs_return_receptacle_pid' => ['nullable', 'uuid'],
+        ]);
 
-        return $this->respond(fn () => ['data' => $ips->catalog(isset($filters['office_cd']) ? (int) $filters['office_cd'] : null)]);
+        return $this->respond(fn () => ['data' => $ips->catalog(
+            isset($filters['office_cd']) ? (int) $filters['office_cd'] : null,
+            $filters['customs_return_receptacle_pid'] ?? null,
+        )]);
     }
 
     public function deliveryCatalog(Request $request, IpsRepository $ips)

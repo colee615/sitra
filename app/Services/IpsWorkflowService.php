@@ -207,6 +207,9 @@ class IpsWorkflowService
         $customsEvents = ['CUSTOMS_PRESENT', 'CUSTOMS_INFO', 'CUSTOMS_RETURN'];
         $destinationCountry = trim((string) ($item->DEST_COUNTRY_CD ?? ''));
         $currentPackage = $this->ips->present($item);
+        if ($input['event'] === 'CUSTOMS_RETURN') {
+            $currentPackage['customs_return_office_cds'] = $this->ips->customsReturnOfficeCds($currentPackage['receptacle_pid'] ?? null);
+        }
         $stagePolicy = app(IpsStagePolicy::class);
         if ($destinationCountry === '' && ! empty($currentPackage['destination_country_inferred'])) {
             $destinationCountry = (string) $currentPackage['destination_country'];
@@ -255,6 +258,9 @@ class IpsWorkflowService
             $package = $this->ips->present($item);
             if (in_array($input['event'], $customsEvents, true) && trim((string) ($package['destination_country'] ?? '')) === '') {
                 $package['destination_country'] = $destinationCountry;
+            }
+            if ($input['event'] === 'CUSTOMS_RETURN') {
+                $package['customs_return_office_cds'] = $currentPackage['customs_return_office_cds'] ?? [];
             }
             $requiredAction = $input['event'];
             $routeMismatchConfirmed = $input['event'] === 'EMG' && ! empty($input['route_mismatch_confirmed']);
@@ -356,9 +362,11 @@ class IpsWorkflowService
         }
         if ($input['event'] === 'CUSTOMS_RETURN' && ! empty($input['receptacle_pid'])) {
             $package = $item ? $this->ips->present($item) : [];
-            if (empty($package['destination_customs_route'])
-                && ! app(IpsStagePolicy::class)->allowsLegacyCustomsReturn($package, (int) $input['office_cd'])) {
-                $this->ips->assertOpenInboundReceptacle((string) $input['receptacle_pid'], (int) $input['office_cd']);
+            $stagePolicy = app(IpsStagePolicy::class);
+            $destinationCustomsReturn = ! empty($package['destination_customs_route']);
+            $legacyCustomsReturn = $stagePolicy->allowsLegacyCustomsReturn($package, (int) $input['office_cd']);
+            if (! $destinationCustomsReturn && ! $legacyCustomsReturn) {
+                $this->ips->assertOpenCustomsReturnReceptacle((string) $input['receptacle_pid'], (int) $input['office_cd']);
             }
         }
     }

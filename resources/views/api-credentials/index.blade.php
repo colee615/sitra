@@ -10,7 +10,7 @@
         </div>
         <div class="mt-2 mt-md-0">
             <button class="btn btn-warning mr-2" type="button" data-toggle="modal" data-target="#createApiCredentialModal">
-                <i class="fas fa-plus mr-1"></i> Nueva API
+                <i class="fas fa-plus mr-1"></i> Nueva credencial
             </button>
             <a class="btn btn-outline-success" href="{{ route('api-credentials.manual') }}">
                 <i class="fas fa-file-download mr-1"></i> Descargar manual
@@ -103,7 +103,7 @@
         <section class="card api-credentials-card">
             <div class="card-header bg-white border-0 pt-4 px-4">
                 <h2 class="card-title h5 mb-1">Credenciales creadas</h2>
-                <p class="text-muted mb-0">URLs y tokens de todas las cuentas con rol administrador. Puedes consultar y administrar sus credenciales desde aquí. Los tokens emitidos desde esta pantalla se guardan cifrados; los anteriores siguen ocultos si no tienen secreto recuperable.</p>
+                <p class="text-muted mb-0">Puedes crear varios tokens independientes y asignar a cada uno un nombre, permiso y vigencia propios; por ejemplo, uno para KLM Producción y otro para CRM. Cada credencial se administra y revoca por separado. Los tokens emitidos desde esta pantalla se guardan cifrados; los anteriores siguen ocultos si no tienen secreto recuperable.</p>
             </div>
             <div class="card-body pt-3">
                 @if ($tokens->isEmpty())
@@ -113,7 +113,7 @@
                         <table class="table table-bordered table-hover api-credentials-table mb-0">
                             <thead class="thead-light">
                                 <tr>
-                                    <th>Integración</th>
+                                    <th>Nombre de la credencial</th>
                                     <th>APIs autorizadas</th>
                                     <th>URLs para probar</th>
                                     <th>Estado y uso</th>
@@ -221,8 +221,8 @@
                     <div class="modal-body">
                         <p class="text-muted">Cada credencial nueva tendrá un solo permiso. Su URL y el token recién emitido aparecerán en su fila de la tabla.</p>
                         <div class="form-group">
-                            <label for="api-token-name">Nombre de la integración</label>
-                            <input id="api-token-name" name="name" class="form-control" maxlength="100" required value="{{ old('name') }}" placeholder="Ej.: CRM CDS">
+                            <label for="api-token-name">Nombre del token</label>
+                            <input id="api-token-name" name="name" class="form-control" maxlength="100" required value="{{ old('name') }}" placeholder="Ej.: KLM Producción">
                         </div>
                         <fieldset class="form-group">
                             <legend class="col-form-label font-weight-bold">API autorizada</legend>
