@@ -235,7 +235,8 @@ class IpsWorkflowTest extends TestCase
         ]);
         $repo = $this->repository($item, 'CUSTOMS_RETURN');
         $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => 1]);
-        $repo->shouldNotReceive('assertOpenInboundReceptacle');
+        $repo->shouldReceive('customsReturnOfficeCds')->once()->with(strtoupper($receptacle))->andReturn([]);
+        $repo->shouldNotReceive('assertOpenCustomsReturnReceptacle');
         $repo->shouldReceive('callProcedure')->once()->with('SP_SET_MAILITM', Mockery::on(fn ($p) =>
             $p['EventType'] === 38 && $p['DestCountry'] === 'BO' && $p['ReceptaclePId'] === $receptacle
         ));
@@ -247,6 +248,55 @@ class IpsWorkflowTest extends TestCase
         ]));
 
         $this->assertSame(38, $result['event_cd']);
+    }
+
+    public function test_customs_return_and_dispatch_allow_receipt_in_the_destination_office(): void
+    {
+        $receptacle = '0c1f439a-c4be-4a45-9d19-d3c540ae116a';
+        $item = $this->item([
+            'EVT_TYPE_CD' => 31, 'EVT_OFFICE_CD' => 6, 'STATE_IND_CD' => 1,
+            'EVT_RECPTCL_PID' => $receptacle, 'DESTINATION_RECEIPT_CONFIRMED' => false,
+        ]);
+        $steps = [
+            'CUSTOMS_RETURN' => [38, 6, ['receptacle_pid' => $receptacle, 'physical_receipt_confirmed' => true]],
+            'EDN' => [35, 6, ['next_office_cd' => 14]],
+            'EMG' => [32, 14, ['physical_receipt_confirmed' => true]],
+        ];
+
+        foreach ($steps as $action => [$event, $office, $fields]) {
+            $previousAt = Carbon::parse($item->EVT_GMT_DT, 'UTC');
+            $occurredAt = $previousAt->copy()->addHour();
+            $repo = $this->repository($item, $action);
+            $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => $office]);
+            if ($action === 'CUSTOMS_RETURN') {
+                $repo->shouldReceive('customsReturnOfficeCds')->once()->with($receptacle)->andReturn([6]);
+                $repo->shouldReceive('assertOpenCustomsReturnReceptacle')->once()->with($receptacle, 6)->andReturn((object) []);
+            }
+            if ($action === 'EDN') {
+                $repo->shouldReceive('isNextOffice')->once()->with(6, 14)->andReturn(true);
+            }
+            $repo->shouldReceive('callProcedure')->once()->with('SP_SET_MAILITM', Mockery::on(fn ($parameters) =>
+                $parameters['EventType'] === $event && $parameters['Office'] === $office
+                && $parameters['NextOffice'] === ($fields['next_office_cd'] ?? null)
+            ));
+            $repo->shouldReceive('verifyWrite')->once()->with(
+                $item->MAILITM_PID, $event, $occurredAt->toDateTimeString(), null,
+                $fields['next_office_cd'] ?? null, $fields['receptacle_pid'] ?? null, null, null
+            );
+            $result = (new IpsWorkflowService($repo))->execute('event', $this->input($fields + [
+                'event' => $action, 'office_cd' => $office, 'actor_user_pid' => 73, 'signatory' => null,
+                'expected_event_cd' => $item->EVT_TYPE_CD, 'expected_event_at' => $previousAt->toIso8601String(),
+                'occurred_at' => $occurredAt->toIso8601String(),
+            ]));
+            $this->assertSame($event, $result['event_cd']);
+            $this->assertSame($office, $result['office_cd']);
+
+            $item->EVT_TYPE_CD = $result['event_cd'];
+            $item->EVT_OFFICE_CD = $result['office_cd'];
+            $item->EVT_GMT_DT = $result['event_at'];
+            $item->STATE_IND_CD = 0;
+            $item->NEXT_OFFICE_CD = $result['next_office_cd'] ?? null;
+        }
     }
 
     public function test_delivery_in_another_office_is_rejected(): void
