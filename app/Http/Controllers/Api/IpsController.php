@@ -17,6 +17,19 @@ class IpsController extends Controller
     public function index(Request $request, IpsRepository $ips)
     {
         $filters = $request->validate(self::filterRules());
+        if (isset($filters['code_search_mode'])) {
+            $code = trim((string) ($filters['q'] ?? ''));
+            $scopedStatus = in_array($filters['status'] ?? null, ['pending', 'reception'], true)
+                || (($filters['status'] ?? null) === 'warehouse' && isset($filters['action_cd']))
+                || (($filters['status'] ?? null) === 'all' && ! empty($filters['event_cd']));
+            if (strlen($code) < 6 || preg_match('/^[A-Za-z0-9-]+$/', $code) !== 1
+                || (int) ($filters['office_cd'] ?? 0) < 1 || ! $scopedStatus) {
+                throw ValidationException::withMessages([
+                    'q' => 'La búsqueda de códigos similares requiere al menos 6 caracteres y un flujo con oficina definida.',
+                ]);
+            }
+            $filters['q'] = strtoupper($code);
+        }
         if (isset($filters['delivery_agent_cd'])
             && (($filters['status'] ?? null) !== 'warehouse' || ! isset($filters['office_cd']))) {
             throw ValidationException::withMessages([
@@ -58,6 +71,7 @@ class IpsController extends Controller
         return [
             'status' => ['nullable', 'in:all,pending,reception,returns,delivered,warehouse'],
             'q' => ['nullable', 'string', 'max:35'],
+            'code_search_mode' => ['nullable', 'in:similar'],
             'recipient_address_q' => ['nullable', 'string', 'min:2', 'max:100'],
             'local_codes' => ['nullable', 'array', 'max:50000'],
             'local_codes.*' => ['string', 'max:35', 'regex:/^[A-Za-z0-9-]+$/'],

@@ -365,7 +365,8 @@ class IpsWorkflowService
             $stagePolicy = app(IpsStagePolicy::class);
             $destinationCustomsReturn = ! empty($package['destination_customs_route']);
             $legacyCustomsReturn = $stagePolicy->allowsLegacyCustomsReturn($package, (int) $input['office_cd']);
-            if (! $destinationCustomsReturn && ! $legacyCustomsReturn) {
+            $physicalReturnAtCurrentOffice = $stagePolicy->allowsPhysicalCustomsReturnAtOffice($package, (int) $input['office_cd']);
+            if (! $destinationCustomsReturn && ! $legacyCustomsReturn && ! $physicalReturnAtCurrentOffice) {
                 $this->ips->assertOpenCustomsReturnReceptacle((string) $input['receptacle_pid'], (int) $input['office_cd']);
             }
         }

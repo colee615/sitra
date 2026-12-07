@@ -134,6 +134,13 @@ class IpsStagePolicy
                     return ['CUSTOMS_RETURN'];
                 }
 
+                // Some offices register event 34 after a customs-observed item was routed
+                // through another Bolivian office. If the current event is recorded here,
+                // let this office record event 38 after confirming the physical return.
+                if ($this->allowsPhysicalCustomsReturnAtOffice($package, $office)) {
+                    return ['CUSTOMS_RETURN'];
+                }
+
                 return $customsReturnAtOffice ? ['CUSTOMS_RETURN'] : [];
             }
             if ($event === 38 && $state === 0 && $currentOffice === $office) {
@@ -207,6 +214,19 @@ class IpsStagePolicy
             && (int) ($package['state_cd'] ?? -1) === 1
             && $office > 0 && (int) ($package['operational_office_cd'] ?? $package['office_cd'] ?? 0) === $office
             && in_array($package['destination_country'] ?? '', ['', config('ips.destination_country')], true)
+            && ($status === '' || in_array($status, self::CUSTOMS_RELEASE_RETURN_STATUSES, true));
+    }
+
+    public function allowsPhysicalCustomsReturnAtOffice(array $package, int $office): bool
+    {
+        $status = strtoupper(trim((string) ($package['customs_release_status_cd'] ?? '')));
+
+        return empty($package['terminal'])
+            && ! empty($package['receptacle_pid'])
+            && (int) ($package['operational_event_cd'] ?? $package['event_cd'] ?? 0) === 34
+            && (int) ($package['state_cd'] ?? -1) === 1
+            && $office > 0 && (int) ($package['operational_office_cd'] ?? $package['office_cd'] ?? 0) === $office
+            && ($package['destination_country'] ?? '') === config('ips.destination_country')
             && ($status === '' || in_array($status, self::CUSTOMS_RELEASE_RETURN_STATUSES, true));
     }
 

@@ -121,8 +121,9 @@ class IpsRepository
 
     public function packages(array $filters): array
     {
-        // Counting benefits from one history scan; a small page benefits from indexed seeks.
-        $total = app(IpsPackageTotalsCache::class)->remember($filters,
+        // Similar-code search skips a full count and returns only a bounded page of ranked matches.
+        $similarCodeSearch = ($filters['code_search_mode'] ?? null) === 'similar';
+        $total = $similarCodeSearch ? null : app(IpsPackageTotalsCache::class)->remember($filters,
             fn () => $this->packagesQuery($filters, false)->count('m.MAILITM_PID'));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 25)));
         $page = max(1, (int) ($filters['page'] ?? 1));
@@ -140,7 +141,13 @@ class IpsRepository
 
         return [
             'data' => $rows->take($perPage)->map(fn ($row) => $this->presentForOffice($row, isset($filters['office_cd']) ? (int) $filters['office_cd'] : null))->values()->all(),
-            'meta' => ['page' => $page, 'per_page' => $perPage, 'total' => $total, 'has_more' => $rows->count() > $perPage, 'status' => $filters['status'] ?? 'all'],
+            'meta' => [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => $total ?? min($rows->count(), $perPage),
+                'has_more' => $rows->count() > $perPage,
+                'status' => $filters['status'] ?? 'all',
+            ],
         ];
     }
 
@@ -326,6 +333,50 @@ class IpsRepository
                     }
                 }
             });
+        } elseif ($codeSearch !== '' && ($filters['code_search_mode'] ?? null) === 'similar') {
+            $searchPatterns = [
+                $codeSearch.'%',
+                '%'.$codeSearch.'%',
+            ];
+            $fuzzyPatterns = [];
+            if (strlen($codeSearch) >= 8) {
+                $length = strlen($codeSearch);
+                for ($position = 0; $position < $length; $position++) {
+                    $fuzzyPatterns[] = '%'.substr($codeSearch, 0, $position).'_'.substr($codeSearch, $position + 1).'%';
+                    $fuzzyPatterns[] = '%'.substr($codeSearch, 0, $position).'_'.substr($codeSearch, $position).'%';
+                    $fuzzyPatterns[] = '%'.substr($codeSearch, 0, $position).substr($codeSearch, $position + 1).'%';
+                    if ($position + 1 < $length) {
+                        $swapped = $codeSearch;
+                        $swapped[$position] = $codeSearch[$position + 1];
+                        $swapped[$position + 1] = $codeSearch[$position];
+                        $fuzzyPatterns[] = '%'.$swapped.'%';
+                    }
+                }
+                $fuzzyPatterns = array_values(array_unique($fuzzyPatterns));
+                $searchPatterns = array_values(array_unique(array_merge($searchPatterns, $fuzzyPatterns)));
+            }
+            $query->where(function ($matches) use ($searchPatterns, $codeSearch) {
+                $matches->where('m.MAILITM_FID', $codeSearch)
+                    ->orWhere('m.MAILITM_LOCAL_ID', $codeSearch);
+                foreach ($searchPatterns as $pattern) {
+                    $matches->orWhere(function ($code) use ($pattern) {
+                        $code->where('m.MAILITM_FID', 'like', $pattern)
+                            ->orWhere('m.MAILITM_LOCAL_ID', 'like', $pattern);
+                    });
+                }
+            });
+            $rankBindings = [$codeSearch, $codeSearch, $codeSearch.'%', $codeSearch.'%'];
+            $rankSql = 'CASE WHEN m.MAILITM_FID = ? OR m.MAILITM_LOCAL_ID = ? THEN 0 '
+                .'WHEN m.MAILITM_FID LIKE ? OR m.MAILITM_LOCAL_ID LIKE ? THEN 1 '
+                .'WHEN m.MAILITM_FID LIKE ? OR m.MAILITM_LOCAL_ID LIKE ? THEN 2 ';
+            $rankBindings[] = '%'.$codeSearch.'%';
+            $rankBindings[] = '%'.$codeSearch.'%';
+            foreach ($fuzzyPatterns as $pattern) {
+                $rankSql .= 'WHEN m.MAILITM_FID LIKE ? OR m.MAILITM_LOCAL_ID LIKE ? THEN 3 ';
+                $rankBindings[] = $pattern;
+                $rankBindings[] = $pattern;
+            }
+            $query->orderByRaw($rankSql.'ELSE 4 END', $rankBindings);
         } elseif ($codeSearch !== '') {
             $query->where(fn ($q) => $q->where('m.MAILITM_FID', $codeSearch)->orWhere('m.MAILITM_LOCAL_ID', $codeSearch));
         }
