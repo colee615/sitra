@@ -44,6 +44,9 @@ class IpsWorkflowService
                 }
             }
             $date = Carbon::parse($input['occurred_at']);
+            $returnAt = ! empty($input['delivery_attempt_return_confirmed'])
+                ? $this->recordDeliveryAttemptReturn($item, $input, $date)
+                : null;
             $parameters = $this->mailParameters($item, $input, $event, $date);
             if ($domesticReceptacle) {
                 $this->ips->linkDomesticReceptacle((string) $domesticReceptacle->DOM_REC_PID, (string) $item->MAILITM_PID);
@@ -89,6 +92,10 @@ class IpsWorkflowService
             if (in_array($input['event'], ['EDN', 'EIB'], true)) {
                 $result['next_office_cd'] = $expectedNextOffice;
             }
+            if ($returnAt !== null) {
+                $result['delivery_attempt_return_event_cd'] = (int) config('ips.events.EDH.id');
+                $result['delivery_attempt_return_event_at'] = $returnAt->copy()->utc()->format('Y-m-d\TH:i:sP');
+            }
             if ($domesticReceptacle) {
                 $result['domestic_receptacle'] = [
                     'pid' => (string) $domesticReceptacle->DOM_REC_PID,
@@ -97,6 +104,31 @@ class IpsWorkflowService
             }
             return $result;
         }, 1); // No automatic transaction retry across IPS procedures.
+    }
+
+    private function recordDeliveryAttemptReturn(object $item, array $input, Carbon $deliveryAt): Carbon
+    {
+        $definition = config('ips.events.EDH');
+        $event = $this->ips->event($definition['id']);
+        if (! $event || trim($event->INB_OTB_IND) !== $definition['direction']
+            || (int) ($event->RESULT_STATE_IND_CD ?? -1) !== 0) {
+            throw new IpsOperationException('El catálogo IPS no habilita el retorno al punto de retiro.', 503);
+        }
+        if (! $this->ips->compatible((int) $item->STATE_IND_CD, (int) $event->EVENT_TYPE_CD)) {
+            throw new IpsOperationException('El catálogo IPS no permite registrar el retorno después del intento fallido.', 409);
+        }
+
+        $returnAt = $deliveryAt->copy()->subSecond();
+        if ($returnAt->lessThanOrEqualTo(Carbon::parse($item->EVT_GMT_DT, 'UTC'))) {
+            throw new IpsOperationException('El retorno debe quedar después del último movimiento y antes de la entrega. Actualiza el paquete y vuelve a confirmar.', 422);
+        }
+
+        $returnInput = array_replace($input, ['event' => 'EDH', 'delivery_location' => null]);
+        $parameters = $this->mailParameters($item, $returnInput, $event, $returnAt);
+        $this->ips->callProcedure('SP_SET_MAILITM', $parameters);
+        $this->ips->verifyWrite($parameters['PId'], (int) $event->EVENT_TYPE_CD, $parameters['EventGmtDt'], null);
+
+        return $returnAt;
     }
 
     private function autofillDeliveryInput(string $action, array $input, ?object $item): array
@@ -120,6 +152,10 @@ class IpsWorkflowService
 
     private function validateTransition(string $action, array $input, ?object $item, object $event, array $definition): void
     {
+        $returnConfirmed = ! empty($input['delivery_attempt_return_confirmed']);
+        if ($returnConfirmed && ($action === 'create' || $input['event'] !== 'EMI')) {
+            throw new IpsOperationException('El retorno del intento solo se registra junto con la entrega.', 422);
+        }
         $this->validatePostalExtras($input, $item);
         if ($action === 'create') {
             // Unregistered tracked letters can first be captured at the delivery office.
@@ -262,7 +298,7 @@ class IpsWorkflowService
             if ($input['event'] === 'CUSTOMS_RETURN') {
                 $package['customs_return_office_cds'] = $currentPackage['customs_return_office_cds'] ?? [];
             }
-            $requiredAction = $input['event'];
+            $requiredAction = $returnConfirmed ? 'DELIVER_AFTER_ATTEMPT' : $input['event'];
             $routeMismatchConfirmed = $input['event'] === 'EMG' && ! empty($input['route_mismatch_confirmed']);
             if ($routeMismatchConfirmed && ! $stagePolicy->isRouteMismatchReceiptCandidate($package, (int) $input['office_cd'])) {
                 throw new IpsOperationException('La confirmación de ruta distinta no corresponde a este paquete y oficina.', 409);

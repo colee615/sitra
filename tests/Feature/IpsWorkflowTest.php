@@ -7,6 +7,7 @@ use App\Services\IpsRepository;
 use App\Services\IpsWorkflowService;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -64,11 +65,13 @@ class IpsWorkflowTest extends TestCase
         }
     }
 
-    private function repository(?object $item = null, string $code = 'EMI', bool $terminal = false, bool $compatible = true, string $trackingCode = 'TEST01'): IpsRepository
+    private function repository(?object $item = null, string $code = 'EMI', bool $terminal = false, bool $compatible = true, string $trackingCode = 'TEST01', ?Connection $connection = null): IpsRepository
     {
         $repo = Mockery::mock(IpsRepository::class);
-        $connection = Mockery::mock(Connection::class);
-        $connection->shouldReceive('transaction')->once()->andReturnUsing(fn ($callback) => $callback());
+        if ($connection === null) {
+            $connection = Mockery::mock(Connection::class);
+            $connection->shouldReceive('transaction')->once()->andReturnUsing(fn ($callback) => $callback());
+        }
         $repo->shouldReceive('connection')->andReturn($connection);
         $repo->shouldReceive('assertReady')->once();
         $repo->shouldReceive('lockCode')->once()->with($trackingCode);
@@ -122,6 +125,57 @@ class IpsWorkflowTest extends TestCase
         $result = (new IpsWorkflowService($repo))->execute('event', $this->input());
         $this->assertSame(37, $result['event_cd']);
         $this->assertSame('2026-01-02T16:00:00+00:00', $result['event_at']);
+    }
+
+    public static function deliveryAfterAttemptOutcomes(): array
+    {
+        return ['both movements confirmed' => [false], 'delivery verification failed' => [true]];
+    }
+
+    #[DataProvider('deliveryAfterAttemptOutcomes')]
+    public function test_return_and_delivery_use_the_same_transaction(bool $failDelivery): void
+    {
+        $connection = DB::connection('sqlite');
+        $connection->statement('CREATE TABLE simulated_ips_events (code INTEGER, occurred_at TEXT)');
+        $item = $this->item(['EVT_TYPE_CD' => 36]);
+        $repo = $this->repository($item, connection: $connection);
+        $repo->shouldReceive('event')->once()->with(75)->andReturn((object) [
+            'EVENT_TYPE_CD' => 75, 'INB_OTB_IND' => 'I', 'RESULT_STATE_IND_CD' => 0,
+        ]);
+        $repo->shouldReceive('callProcedure')->twice()->with('SP_SET_MAILITM', Mockery::type('array'))
+            ->andReturnUsing(function ($procedure, $parameters) use ($connection) {
+                $this->assertSame(1, $connection->transactionLevel());
+                $connection->table('simulated_ips_events')->insert([
+                    'code' => $parameters['EventType'], 'occurred_at' => $parameters['EventGmtDt'],
+                ]);
+            });
+        $repo->shouldReceive('verifyWrite')->once()->ordered()->with($item->MAILITM_PID, 75, '2026-01-02 15:59:59', null);
+        $verification = $repo->shouldReceive('verifyWrite')->once()->ordered()->with(
+            $item->MAILITM_PID, 37, '2026-01-02 16:00:00', 'Receptor', null, null, null, null
+        );
+        if ($failDelivery) {
+            $verification->andThrow(new IpsOperationException('Entrega sin confirmar.', 502));
+        }
+        try {
+            $result = (new IpsWorkflowService($repo))->execute('event', $this->input([
+                'expected_event_cd' => 36, 'delivery_mode' => 'NO_DOMICILIARIA', 'delivery_attempt_return_confirmed' => true,
+            ]));
+            $this->assertFalse($failDelivery);
+            $this->assertSame(75, $result['delivery_attempt_return_event_cd']);
+            $this->assertSame(37, $result['event_cd']);
+        } catch (IpsOperationException $e) {
+            $this->assertTrue($failDelivery);
+            $this->assertSame(502, $e->status);
+        }
+        $this->assertSame($failDelivery ? [] : [75, 37], $connection->table('simulated_ips_events')->orderBy('occurred_at')->pluck('code')->all());
+    }
+
+    public function test_delivery_after_attempt_requires_confirmation_before_writing(): void
+    {
+        $repo = $this->repository($this->item(['EVT_TYPE_CD' => 36]));
+        $repo->shouldNotReceive('callProcedure');
+        $this->expectException(IpsOperationException::class);
+        (new IpsWorkflowService($repo))->execute('event', $this->input(['expected_event_cd' => 36, 'delivery_mode' => 'NO_DOMICILIARIA']));
     }
 
     public function test_delivery_autofills_ips_web_client_fields_from_current_package(): void

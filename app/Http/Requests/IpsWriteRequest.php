@@ -64,6 +64,7 @@ class IpsWriteRequest extends FormRequest
             'receptacle_pid' => [Rule::requiredIf($requiresReceptacle), 'nullable', Rule::prohibitedIf(($creating && $this->input('event') === 'EMG') || (! $creating && ! in_array($this->input('event'), ['EMR', 'CUSTOMS_RETURN'], true))), 'uuid'],
             'signatory' => ['nullable', 'string', 'max:64'],
             'delivery_mode' => [$delivery ? 'sometimes' : Rule::requiredIf($this->input('event') === 'EMI'), 'nullable', Rule::in(['DOMICILIARIA', 'NO_DOMICILIARIA'])],
+            'delivery_attempt_return_confirmed' => [Rule::prohibitedIf(! $delivery), 'sometimes', 'boolean', 'accepted'],
             'delivery_agent_cd' => [Rule::requiredIf($this->input('event') === 'HANDOVER_AGENT'), 'nullable', 'string', 'size:2', 'regex:/^[A-Za-z0-9]{2}$/'],
             'customs_office_cd' => [Rule::requiredIf($this->input('event') === 'CUSTOMS_PRESENT'), 'nullable', 'integer', 'min:1', 'max:32767'],
             'customs_office_type_cd' => [Rule::requiredIf($this->input('event') === 'CUSTOMS_PRESENT'), 'nullable', 'string', 'max:3', 'regex:/^[A-Za-z0-9]+$/'],

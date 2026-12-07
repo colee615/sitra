@@ -61,7 +61,7 @@ return [
         'HANDOVER_AGENT' => ['events' => [32, 36, 38], 'states' => [0]],
         'EDG' => ['events' => [39], 'states' => [0]],
         'EMH' => ['events' => [74], 'states' => [0, 8]],
-        'EMI' => ['events' => [32, 74, 75], 'states' => [0, 8]],
+        'EMI' => ['events' => [32, 74, 75], 'states' => [0, 8], 'pairs' => [[36, 0]]],
         'CUSTOMS_RETURN' => ['events' => [31, 34, 1251], 'states' => [1]],
     ],
     'exchange_receipt_candidate_events' => [1, 2, 3, 8, 14, 15],

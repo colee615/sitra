@@ -84,6 +84,9 @@ class IpsStagePolicyTest extends TestCase
         $package = array_replace($package, ['event_cd' => 74, 'operational_event_cd' => 74, 'destination_receipt_confirmed' => true]);
         $this->assertSame(['EMI', 'EMH'], $policy->actions($package, 20));
         $package = array_replace($package, ['event_cd' => 36, 'operational_event_cd' => 36]);
-        $this->assertSame(['HANDOVER_AGENT'], $policy->actions($package, 20));
+        $this->assertSame(['HANDOVER_AGENT', 'DELIVER_AFTER_ATTEMPT'], $policy->actions($package, 20));
+        $this->assertSame([], $policy->actions($package, 30));
+        $package['destination_receipt_confirmed'] = false;
+        $this->assertSame(['EMG', 'HANDOVER_AGENT'], $policy->actions($package, 20));
     }
 }

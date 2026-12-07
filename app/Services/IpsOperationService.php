@@ -36,7 +36,7 @@ class IpsOperationService
         }
         $effectiveTime = Carbon::parse($input['occurred_at']);
         $registeredAtUtc = now('UTC');
-        if ($effectiveTime->lt($registeredAtUtc->copy()->subMinutes(2)) && empty($input['time_reason'])) {
+        if (! $existingOperation && $effectiveTime->lt($registeredAtUtc->copy()->subMinutes(2)) && empty($input['time_reason'])) {
             throw new IpsOperationException('Indique por qué se registra un evento con más de dos minutos de retraso.', 422);
         }
         $hash = hash('sha256', json_encode($this->canonicalize(['action' => $action, 'input' => $input]), JSON_THROW_ON_ERROR));
@@ -77,6 +77,9 @@ class IpsOperationService
                 $body['message'] = $input['event'] === 'RECEPTACLE_RECEIVE'
                     ? 'Recepción física del envase registrada en IPS.'
                     : 'Apertura del envase registrada en IPS.';
+            }
+            if (isset($result['delivery_attempt_return_event_cd'])) {
+                $body['message'] = 'IPS registró el retorno del intento de entrega y la entrega al destinatario.';
             }
             $status = $action === 'create' ? 201 : 200;
             $this->finish($id, 'succeeded', $body, $status, $result['customs_return_event_at'] ?? null);

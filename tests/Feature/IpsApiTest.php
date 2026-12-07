@@ -139,6 +139,24 @@ class IpsApiTest extends TestCase
         $this->assertDatabaseCount('ips_operations', 0);
     }
 
+    public function test_delivery_with_attempt_return_replays_both_movements_under_one_key(): void
+    {
+        $workflow = Mockery::mock(IpsWorkflowService::class);
+        $workflow->shouldReceive('execute')->once()->with('event', Mockery::on(fn ($input) => $input['event'] === 'EMI'
+            && $input['expected_event_cd'] === 36 && $input['delivery_attempt_return_confirmed'] === true))
+            ->andReturn(['codigo' => 'TEST01', 'event' => 'EMI', 'event_cd' => 37, 'delivery_attempt_return_event_cd' => 75]);
+        $this->app->instance(IpsWorkflowService::class, $workflow);
+        $this->withToken($this->token(['ips.deliver']))->withHeader('Idempotency-Key', 'delivery-after-attempt-01');
+        $payload = array_replace($this->delivery(), ['expected_event_cd' => 36, 'delivery_attempt_return_confirmed' => true]);
+
+        $first = $this->postJson('/api/v1/ips/paquetes/TEST01/entrega', $payload)
+            ->assertOk()->assertJsonPath('data.delivery_attempt_return_event_cd', 75)->assertJsonPath('data.event_cd', 37);
+        $this->travel(3)->minutes();
+        $this->postJson('/api/v1/ips/paquetes/TEST01/entrega', $payload)
+            ->assertOk()->assertHeader('Idempotency-Replayed', 'true')->assertExactJson($first->json());
+        $this->assertDatabaseCount('ips_operations', 1);
+    }
+
     public function test_delivery_requires_only_idempotency_before_autofill(): void
     {
         $this->withToken($this->token(['ips.deliver']))->postJson('/api/v1/ips/paquetes/TEST01/entrega', [])

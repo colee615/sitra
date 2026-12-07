@@ -177,6 +177,9 @@ class IpsStagePolicy
                 $actions[] = 'CUSTOMS_PRESENT';
             }
             $actions[] = 'HANDOVER_AGENT';
+            if ($event === 36 && \App\Support\IpsDeliveryReceipt::confirmed($package, $office)) {
+                $actions[] = 'DELIVER_AFTER_ATTEMPT';
+            }
         }
         if ($currentOffice === $office && $state === 0 && $event === 39) {
             $actions[] = 'EDG';
