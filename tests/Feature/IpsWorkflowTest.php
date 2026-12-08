@@ -407,6 +407,46 @@ class IpsWorkflowTest extends TestCase
         $this->assertSame(32, $result['event_cd']);
     }
 
+    public static function conflictingNationalSackDestinations(): array
+    {
+        return [
+            'verified at the routed office' => ['TR', 1, true, true],
+            'physical receipt without verifying the country' => ['TR', 1, false, false],
+            'verified at a different office' => ['TR', 3, true, false],
+            'outbound mail from Bolivia' => ['BO', 1, true, false],
+        ];
+    }
+
+    #[DataProvider('conflictingNationalSackDestinations')]
+    public function test_only_a_verified_inbound_sack_receipt_can_correct_the_country(string $origin, int $office, bool $verified, bool $succeeds): void
+    {
+        $item = $this->item([
+            'EVT_TYPE_CD' => 13, 'EVT_OFFICE_CD' => 6, 'NEXT_OFFICE_CD' => 1,
+            'STATE_IND_CD' => 6, 'ORIG_COUNTRY_CD' => $origin, 'DEST_COUNTRY_CD' => 'ES', 'RECEIPT_OFFICE_CDS' => [1],
+        ]);
+        $repo = $this->repository($item, 'EMG');
+        $input = $this->input([
+            'event' => 'EMG', 'expected_event_cd' => 13, 'office_cd' => $office,
+            'actor_user_pid' => 73, 'physical_receipt_confirmed' => true,
+        ]);
+        if ($verified) {
+            $input['bolivian_destination_confirmed'] = true;
+        }
+        if ($succeeds) {
+            $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => 1]);
+            $repo->shouldReceive('callProcedure')->once()->with('SP_SET_MAILITM', Mockery::on(fn ($p) =>
+                $p['EventType'] === 32 && $p['DestCountry'] === 'BO' && $p['Office'] === 1
+            ));
+            $repo->shouldReceive('verifyWrite')->once()->withArgs(fn (...$args) => $args[1] === 32 && $args[7] === 'BO');
+        } else {
+            $repo->shouldNotReceive('callProcedure');
+            $this->expectException(IpsOperationException::class);
+        }
+
+        $result = (new IpsWorkflowService($repo))->execute('event', $input);
+        $this->assertSame(32, $result['event_cd']);
+    }
+
     public function test_cross_office_customs_hold_keeps_retention_at_the_actual_office(): void
     {
         $item = $this->item(['EVT_TYPE_CD' => 1251, 'EVT_OFFICE_CD' => 6, 'NEXT_OFFICE_CD' => 14, 'STATE_IND_CD' => 1]);

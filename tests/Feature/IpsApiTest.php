@@ -89,6 +89,23 @@ class IpsApiTest extends TestCase
             ->assertJsonPath('data.package.cross_office_customs_receipt_action', 'CUSTOMS_HOLD');
     }
 
+    public function test_exact_lookup_flags_a_foreign_destination_only_at_the_routed_national_office(): void
+    {
+        $ips = Mockery::mock(IpsRepository::class);
+        $ips->shouldReceive('detail')->twice()->with('TEST01')->andReturn(['package' => [
+            'codigo' => 'TEST01', 'operational_event_cd' => 13, 'operational_office_cd' => 6,
+            'next_office_cd' => 1, 'receipt_office_cds' => [1], 'state_cd' => 6,
+            'origin_country' => 'TR', 'destination_country' => 'ES',
+        ]]);
+        $this->app->instance(IpsRepository::class, $ips);
+
+        $this->withToken($this->token(['ips.read']))->getJson('/api/v1/ips/paquetes/TEST01?office_cd=1')
+            ->assertOk()->assertJsonPath('data.package.bolivian_destination_confirmation_required', true)
+            ->assertJsonPath('data.package.destination_country', 'ES');
+        $this->getJson('/api/v1/ips/paquetes/TEST01?office_cd=2')
+            ->assertOk()->assertJsonMissingPath('data.package.bolivian_destination_confirmation_required');
+    }
+
     public function test_cross_office_customs_receipt_requires_a_linked_actor_and_passes_the_confirmation_to_ips(): void
     {
         $workflow = Mockery::mock(IpsWorkflowService::class);

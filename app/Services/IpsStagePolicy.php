@@ -102,6 +102,22 @@ class IpsStagePolicy
             && empty($package['terminal']);
     }
 
+    public function requiresBolivianDestinationConfirmation(array $package, int $office): bool
+    {
+        $destination = config('ips.destination_country');
+        $recorded = strtoupper(trim((string) ($package['destination_country'] ?? '')));
+        $origin = strtoupper(trim((string) ($package['origin_country'] ?? '')));
+        $sourceOffice = (int) ($package['operational_office_cd'] ?? $package['office_cd'] ?? 0);
+
+        return $office > 0 && $sourceOffice > 0 && $sourceOffice !== $office
+            && (int) ($package['operational_event_cd'] ?? $package['event_cd'] ?? 0) === 13
+            && (int) ($package['state_cd'] ?? -1) === 6
+            && (int) ($package['next_office_cd'] ?? 0) === $office
+            && in_array($office, array_map('intval', $package['receipt_office_cds'] ?? []), true)
+            && $recorded !== $destination && $origin !== '' && $origin !== $destination
+            && empty($package['terminal']);
+    }
+
     public function actions(
         array $package,
         int $office,

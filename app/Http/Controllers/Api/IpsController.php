@@ -102,6 +102,9 @@ class IpsController extends Controller
             $office = isset($filters['office_cd']) ? (int) $filters['office_cd'] : null;
             $actions = $office === null ? [] : $policy->actions($detail['package'], $office);
             $detail['package']['allowed_actions'] = $actions;
+            if ($office !== null && $policy->requiresBolivianDestinationConfirmation($detail['package'], $office)) {
+                $detail['package']['bolivian_destination_confirmation_required'] = true;
+            }
             if ($office !== null && (array_intersect($actions, ['CUSTOMS_INFO', 'CUSTOMS_HOLD', 'CUSTOMS_RETURN']) === []
                 || (int) ($detail['package']['retention_reason_cd'] ?? 0) === IpsStagePolicy::CUSTOMS_HOLD_REASON)) {
                 $crossOfficeAction = $policy->crossOfficeCustomsReceiptAction($detail['package'], $office);

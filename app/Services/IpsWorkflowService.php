@@ -74,7 +74,7 @@ class IpsWorkflowService
                 $expectedNextOffice,
                 $expectedReceptaclePid,
                 in_array($input['event'], ['EMR', 'EMD'], true) ? (int) $input['condition_cd'] : null,
-                ! empty($input['customs_return_destination_confirmed']) ? $parameters['DestCountry'] : null,
+                ! empty($input['customs_return_destination_confirmed']) || ! empty($input['bolivian_destination_confirmed']) ? $parameters['DestCountry'] : null,
             );
             if ($input['event'] === 'CUSTOMS_HOLD') {
                 $this->ips->verifyCustomsHold($parameters['PId'], $parameters['EventGmtDt'], (int) $input['office_cd']);
@@ -297,6 +297,15 @@ class IpsWorkflowService
             $currentPackage['customs_return_office_cds'] = $this->ips->customsReturnOfficeCds($currentPackage['receptacle_pid'] ?? null);
         }
         $stagePolicy = app(IpsStagePolicy::class);
+        $verifiedBolivianDestination = ! empty($input['bolivian_destination_confirmed']);
+        if ($verifiedBolivianDestination) {
+            if ($input['event'] !== 'EMG' || empty($input['physical_receipt_confirmed']) || empty($input['actor_user_pid'])
+                || ! empty($input['route_mismatch_confirmed']) || ! empty($input['unregistered_destination_receipt_confirmed'])
+                || ! $stagePolicy->requiresBolivianDestinationConfirmation($currentPackage, (int) $input['office_cd'])) {
+                throw new IpsOperationException('La confirmación del país solo aplica a la recepción física de una saca nacional en la oficina indicada por IPS.', 409);
+            }
+            $destinationCountry = config('ips.destination_country');
+        }
         if ($destinationCountry === '' && ! empty($currentPackage['destination_country_inferred'])) {
             $destinationCountry = (string) $currentPackage['destination_country'];
         }
@@ -317,7 +326,8 @@ class IpsWorkflowService
             // The counter confirmation includes checking the physical label for a Bolivian destination.
             $destinationCountry = config('ips.destination_country');
         }
-        if (! $customsHold && $destinationCountry === config('ips.destination_country') && trim((string) ($item->DEST_COUNTRY_CD ?? '')) === '') {
+        if (! $customsHold && $destinationCountry === config('ips.destination_country')
+            && ($verifiedBolivianDestination || trim((string) ($item->DEST_COUNTRY_CD ?? '')) === '')) {
             // Save the verified destination together with the postal event.
             $item->DEST_COUNTRY_CD = $destinationCountry;
         }
