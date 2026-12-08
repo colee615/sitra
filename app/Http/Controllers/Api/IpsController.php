@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\IpsWriteRequest;
 use App\Services\IpsOperationService;
 use App\Services\IpsRepository;
+use App\Services\IpsStagePolicy;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
@@ -97,8 +98,17 @@ class IpsController extends Controller
             // IPS event 37 does not distinguish home delivery from counter pickup.
             // SITRA records that choice with each successful EMI operation.
             $detail['package']['delivery_mode'] = $operations->deliveryModesForCodes([$code])[$code] ?? null;
-            $detail['package']['allowed_actions'] = isset($filters['office_cd'])
-                ? app(\App\Services\IpsStagePolicy::class)->actions($detail['package'], (int) $filters['office_cd']) : [];
+            $policy = app(IpsStagePolicy::class);
+            $office = isset($filters['office_cd']) ? (int) $filters['office_cd'] : null;
+            $actions = $office === null ? [] : $policy->actions($detail['package'], $office);
+            $detail['package']['allowed_actions'] = $actions;
+            if ($office !== null && (array_intersect($actions, ['CUSTOMS_INFO', 'CUSTOMS_HOLD', 'CUSTOMS_RETURN']) === []
+                || (int) ($detail['package']['retention_reason_cd'] ?? 0) === IpsStagePolicy::CUSTOMS_HOLD_REASON)) {
+                $crossOfficeAction = $policy->crossOfficeCustomsReceiptAction($detail['package'], $office);
+                if ($crossOfficeAction !== null) {
+                    $detail['package']['cross_office_customs_receipt_action'] = $crossOfficeAction;
+                }
+            }
             if (in_array('EMR', $detail['package']['allowed_actions'], true) && isset($filters['office_cd'])) {
                 $detail['package']['exchange_receptacles'] = $ips->openInboundReceptacles((int) $filters['office_cd']);
             }

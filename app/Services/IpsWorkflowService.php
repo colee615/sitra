@@ -359,12 +359,19 @@ class IpsWorkflowService
                 default => $input['event'],
             };
             $routeMismatchConfirmed = $input['event'] === 'EMG' && ! empty($input['route_mismatch_confirmed']);
-            if ($routeMismatchConfirmed && ! $stagePolicy->isRouteMismatchReceiptCandidate($package, (int) $input['office_cd'])) {
+            if ($routeMismatchConfirmed && (empty($input['actor_user_pid']) || ! $stagePolicy->isRouteMismatchReceiptCandidate($package, (int) $input['office_cd']))) {
                 throw new IpsOperationException('La confirmación de ruta distinta no corresponde a este paquete y oficina.', 409);
             }
             $allowedActions = $input['event'] === 'EMG'
                 ? $stagePolicy->actions($package, (int) $input['office_cd'], $routeMismatchConfirmed, $unregisteredDestinationReceiptConfirmed)
                 : $stagePolicy->actions($package, (int) $input['office_cd']);
+            if (! empty($input['cross_office_customs_receipt_confirmed'])) {
+                $crossOfficeAction = $stagePolicy->crossOfficeCustomsReceiptAction($currentPackage, (int) $input['office_cd']);
+                if ($crossOfficeAction !== $input['event'] || empty($input['actor_user_pid']) || empty($input['physical_receipt_confirmed'])) {
+                    throw new IpsOperationException('La recepción de Aduana en otra oficina requiere una llegada física confirmada y una etapa aduanera válida.', 409);
+                }
+                $allowedActions[] = $crossOfficeAction;
+            }
             if (! in_array($requiredAction, $allowedActions, true)) {
                 throw new IpsOperationException('La etapa u oficina actual no está habilitada para esta operación.');
             }
@@ -461,7 +468,9 @@ class IpsWorkflowService
             $destinationCustomsReturn = ! empty($package['destination_customs_route']);
             $legacyCustomsReturn = $stagePolicy->allowsLegacyCustomsReturn($package, (int) $input['office_cd']);
             $physicalReturnAtCurrentOffice = $stagePolicy->allowsPhysicalCustomsReturnAtOffice($package, (int) $input['office_cd']);
-            if (! $destinationCustomsReturn && ! $legacyCustomsReturn && ! $physicalReturnAtCurrentOffice) {
+            $crossOfficeReturn = ! empty($input['cross_office_customs_receipt_confirmed'])
+                && $stagePolicy->crossOfficeCustomsReceiptAction($package, (int) $input['office_cd']) === 'CUSTOMS_RETURN';
+            if (! $destinationCustomsReturn && ! $legacyCustomsReturn && ! $physicalReturnAtCurrentOffice && ! $crossOfficeReturn) {
                 $this->ips->assertOpenCustomsReturnReceptacle((string) $input['receptacle_pid'], (int) $input['office_cd']);
             }
         }

@@ -383,6 +383,75 @@ class IpsWorkflowTest extends TestCase
         }
     }
 
+    public static function differentOfficeReceiptEvents(): array
+    {
+        return [[32, null], [35, 14], [38, null]];
+    }
+
+    #[DataProvider('differentOfficeReceiptEvents')]
+    public function test_confirmed_cross_office_receipt_registers_event_32_only_at_the_operators_office(int $previous, ?int $next): void
+    {
+        $item = $this->item(['EVT_TYPE_CD' => $previous, 'EVT_OFFICE_CD' => 6, 'NEXT_OFFICE_CD' => $next]);
+        $repo = $this->repository($item, 'EMG');
+        $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => 1]);
+        $repo->shouldReceive('callProcedure')->once()->with('SP_SET_MAILITM', Mockery::on(fn ($p) =>
+            $p['EventType'] === 32 && $p['Office'] === 1 && $p['NextOffice'] === null
+        ));
+        $repo->shouldReceive('verifyWrite')->once();
+
+        $result = (new IpsWorkflowService($repo))->execute('event', $this->input([
+            'event' => 'EMG', 'expected_event_cd' => $previous, 'actor_user_pid' => 73,
+            'physical_receipt_confirmed' => true, 'route_mismatch_confirmed' => true,
+        ]));
+
+        $this->assertSame(32, $result['event_cd']);
+    }
+
+    public function test_cross_office_customs_hold_keeps_retention_at_the_actual_office(): void
+    {
+        $item = $this->item(['EVT_TYPE_CD' => 1251, 'EVT_OFFICE_CD' => 6, 'NEXT_OFFICE_CD' => 14, 'STATE_IND_CD' => 1]);
+        $repo = $this->repository($item, 'CUSTOMS_HOLD');
+        $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => 1]);
+        $repo->shouldReceive('callProcedure')->once()->with('SP_SET_MAILITM', Mockery::on(fn ($p) =>
+            $p['EventType'] === 34 && $p['Office'] === 1 && $p['StateInd'] === 1
+            && $p['RetentionReason'] === 65 && $p['CustomsReleaseStatus'] === null
+        ));
+        $repo->shouldReceive('verifyWrite')->once();
+        $repo->shouldReceive('verifyCustomsHold')->once();
+
+        $result = (new IpsWorkflowService($repo))->execute('event', $this->input([
+            'event' => 'CUSTOMS_HOLD', 'expected_event_cd' => 1251, 'actor_user_pid' => 73,
+            'physical_receipt_confirmed' => true, 'cross_office_customs_receipt_confirmed' => true,
+        ]));
+
+        $this->assertSame(65, $result['retention_reason_cd']);
+    }
+
+    public function test_cross_office_customs_return_records_a_released_item_without_opening_a_sack_in_the_wrong_office(): void
+    {
+        $receptacle = '0c1f439a-c4be-4a45-9d19-d3c540ae116a';
+        $item = $this->item([
+            'EVT_TYPE_CD' => 34, 'EVT_OFFICE_CD' => 6, 'STATE_IND_CD' => 1,
+            'CUSTOMS_RELEASE_STATUS_CD' => 'IA9', 'EVT_RECPTCL_PID' => $receptacle,
+        ]);
+        $repo = $this->repository($item, 'CUSTOMS_RETURN');
+        $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => 1]);
+        $repo->shouldReceive('customsReturnOfficeCds')->once()->with($receptacle)->andReturn([6]);
+        $repo->shouldNotReceive('assertOpenCustomsReturnReceptacle');
+        $repo->shouldReceive('callProcedure')->once()->with('SP_SET_MAILITM', Mockery::on(fn ($p) =>
+            $p['EventType'] === 38 && $p['Office'] === 1 && $p['StateInd'] === 0 && $p['ReceptaclePId'] === $receptacle
+        ));
+        $repo->shouldReceive('verifyWrite')->once();
+
+        $result = (new IpsWorkflowService($repo))->execute('event', $this->input([
+            'event' => 'CUSTOMS_RETURN', 'expected_event_cd' => 34, 'actor_user_pid' => 73,
+            'physical_receipt_confirmed' => true, 'cross_office_customs_receipt_confirmed' => true,
+            'receptacle_pid' => $receptacle,
+        ]));
+
+        $this->assertSame(38, $result['event_cd']);
+    }
+
     public function test_delivery_in_another_office_is_rejected(): void
     {
         $repo = $this->repository($this->item());

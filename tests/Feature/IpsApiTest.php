@@ -75,6 +75,38 @@ class IpsApiTest extends TestCase
         $this->assertDatabaseCount('ips_operations', 0);
     }
 
+    public function test_exact_lookup_exposes_a_separate_action_for_receiving_a_customs_package_at_another_office(): void
+    {
+        $ips = Mockery::mock(IpsRepository::class);
+        $ips->shouldReceive('detail')->once()->with('TEST01')->andReturn(['package' => [
+            'codigo' => 'TEST01', 'operational_event_cd' => 1251, 'operational_office_cd' => 6,
+            'next_office_cd' => 14, 'state_cd' => 1, 'destination_country' => 'BO',
+        ]]);
+        $this->app->instance(IpsRepository::class, $ips);
+
+        $this->withToken($this->token(['ips.read']))->getJson('/api/v1/ips/paquetes/TEST01?office_cd=1')
+            ->assertOk()->assertJsonPath('data.package.allowed_actions', [])
+            ->assertJsonPath('data.package.cross_office_customs_receipt_action', 'CUSTOMS_HOLD');
+    }
+
+    public function test_cross_office_customs_receipt_requires_a_linked_actor_and_passes_the_confirmation_to_ips(): void
+    {
+        $workflow = Mockery::mock(IpsWorkflowService::class);
+        $workflow->shouldReceive('execute')->once()->with('event', Mockery::on(fn ($input) =>
+            $input['event'] === 'CUSTOMS_HOLD' && $input['office_cd'] === 1 && $input['actor_user_pid'] === 73
+            && $input['physical_receipt_confirmed'] === true && $input['cross_office_customs_receipt_confirmed'] === true
+        ))->andReturn(['codigo' => 'TEST01', 'event' => 'CUSTOMS_HOLD', 'event_cd' => 34]);
+        $this->app->instance(IpsWorkflowService::class, $workflow);
+        $payload = array_replace($this->delivery(), [
+            'event' => 'CUSTOMS_HOLD', 'expected_event_cd' => 1251,
+            'physical_receipt_confirmed' => true, 'cross_office_customs_receipt_confirmed' => true,
+        ]);
+        $this->withToken($this->token(['ips.events']))->withHeader('Idempotency-Key', 'customs-cross-office-01');
+        $this->postJson('/api/v1/ips/paquetes/TEST01/eventos', $payload)->assertUnprocessable()->assertJsonValidationErrors('actor_user_pid');
+        $this->postJson('/api/v1/ips/paquetes/TEST01/eventos', $payload + ['actor_user_pid' => 73])
+            ->assertOk()->assertJsonPath('data.event_cd', 34);
+    }
+
     public function test_web_session_with_fake_bearer_does_not_bypass_token_permissions(): void
     {
         $user = User::factory()->create();

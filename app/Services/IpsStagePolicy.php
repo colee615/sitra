@@ -50,14 +50,36 @@ class IpsStagePolicy
         $currentOffice = (int) ($package['operational_office_cd'] ?? $package['office_cd'] ?? 0);
         $nextOffice = isset($package['next_office_cd']) ? (int) $package['next_office_cd'] : null;
 
-        return ($package['destination_country'] ?? '') === 'BO'
+        return $office > 0 && ($package['destination_country'] ?? '') === 'BO'
             && empty($package['terminal'])
-            && in_array($event, [13, 35, 72], true)
-            && (($event === 13 && $state === 6) || (in_array($event, [35, 72], true) && in_array($state, [0, 2, 3, 6], true)))
+            && match ($event) {
+                13 => $state === 6,
+                30, 32, 38 => $state === 0,
+                33, 35, 42, 43, 44, 71, 72 => in_array($state, [0, 2, 3, 6], true),
+                default => false,
+            }
             && $currentOffice > 0
             && $currentOffice !== $office
-            && $nextOffice !== null
-            && $nextOffice !== $office;
+            && (! in_array($event, [13, 35, 72], true) || $nextOffice !== $office);
+    }
+
+    public function crossOfficeCustomsReceiptAction(array $package, int $office): ?string
+    {
+        $event = (int) ($package['operational_event_cd'] ?? $package['event_cd'] ?? 0);
+        $currentOffice = (int) ($package['operational_office_cd'] ?? $package['office_cd'] ?? 0);
+        $country = $package['destination_country'] ?? '';
+        $release = strtoupper(trim((string) ($package['customs_release_status_cd'] ?? '')));
+
+        if ($office < 1 || $currentOffice < 1 || $currentOffice === $office || ! empty($package['terminal'])
+            || (int) ($package['state_cd'] ?? -1) !== 1 || ! in_array($country, ['', config('ips.destination_country')], true)) {
+            return null;
+        }
+
+        if ($event === 34 && in_array($release, self::CUSTOMS_RELEASE_RETURN_STATUSES, true)) {
+            return $country === config('ips.destination_country') && ! empty($package['receptacle_pid']) ? 'CUSTOMS_RETURN' : null;
+        }
+
+        return in_array($event, [31, 34, 1251], true) && $release === '' ? 'CUSTOMS_HOLD' : null;
     }
 
     /**
