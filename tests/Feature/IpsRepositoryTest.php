@@ -53,6 +53,43 @@ class IpsRepositoryTest extends TestCase
         $this->assertEqualsCanonicalizing(['PICKUP', 'ROUTE', 'OFFICE'], array_column($result['data'], 'codigo'));
     }
 
+    public function test_legacy_attempts_with_a_local_receipt_are_deliverable_in_the_warehouse(): void
+    {
+        $db = DB::connection('ips_fixture');
+        foreach ([
+            'LEGACY-VALID' => ['', [[32, 1], [36, 1], [36, 1]]],
+            'LEGACY-OTHER-OFFICE' => ['', [[32, 2], [36, 1]]],
+            'LEGACY-STALE-RECEIPT' => ['', [[32, 1], [35, 1], [36, 1]]],
+            'LEGACY-FOREIGN' => ['US', [[32, 1], [36, 1]]],
+            'LEGACY-ON-ROUTE' => ['', [[32, 1], [74, 1]]],
+        ] as $code => [$country, $events]) {
+            $latest = end($events);
+            $db->table('dbo.L_MAILITMS')->insert([
+                'MAILITM_PID' => $code, 'MAILITM_FID' => $code, 'ORIG_COUNTRY_CD' => 'MY',
+                'DEST_COUNTRY_CD' => $country, 'STATE_IND_CD' => 0, 'EVT_TYPE_CD' => $latest[0],
+                'EVT_GMT_DT' => '2026-01-02 12:00:00', 'EVT_OFFICE_CD' => 1,
+            ]);
+            foreach ($events as $minute => [$event, $office]) {
+                $db->table('dbo.L_MAILITM_EVENTS')->insert([
+                    'MAILITM_PID' => $code, 'EVENT_TYPE_CD' => $event, 'EVENT_OFFICE_CD' => $office,
+                    'EVENT_GMT_DT' => sprintf('2026-01-02 11:%02d:00', $minute),
+                ]);
+            }
+        }
+
+        $results = collect($this->ips->packages(['status' => 'warehouse', 'office_cd' => 1])['data'])->keyBy('codigo');
+        $this->assertSame('BO', $results['LEGACY-VALID']['destination_country']);
+        $this->assertTrue($results['LEGACY-VALID']['destination_country_inferred']);
+        $this->assertContains('DELIVER_AFTER_ATTEMPT', $results['LEGACY-VALID']['allowed_actions']);
+        $this->assertContains('EMH', $results['LEGACY-ON-ROUTE']['allowed_actions']);
+        foreach (['LEGACY-OTHER-OFFICE', 'LEGACY-STALE-RECEIPT', 'LEGACY-FOREIGN'] as $code) {
+            $this->assertFalse($results->has($code));
+            $exact = $this->ips->packages(['status' => 'all', 'office_cd' => 1, 'q' => $code])['data'][0];
+            $this->assertFalse($exact['destination_country_inferred']);
+            $this->assertNotContains('DELIVER_AFTER_ATTEMPT', $exact['allowed_actions']);
+        }
+    }
+
     public function test_all_workbench_excludes_outbound_destination_packages(): void
     {
         $result = $this->ips->packages(['status' => 'all', 'office_cd' => 1]);

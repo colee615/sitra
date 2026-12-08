@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\IpsOperationException;
+use App\Support\IpsDeliveryReceipt;
 use App\Support\IpsEventTime;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Carbon;
@@ -197,6 +198,35 @@ class IpsRepository
                                                         $sameTime->whereColumn('progress.EVENT_GMT_DT', '=', 'inbound.EVENT_GMT_DT')
                                                             ->whereColumn('progress.EVENT_TYPE_CD', '>', 'inbound.EVENT_TYPE_CD');
                                                     });
+                                            });
+                                    });
+                            });
+                    })
+                    ->orWhere(function ($legacy) {
+                        $legacy->whereRaw("LTRIM(RTRIM(COALESCE(m.DEST_COUNTRY_CD, ''))) = ''")
+                            ->whereIn('op.EVENT_TYPE_CD', IpsDeliveryReceipt::LEGACY_DELIVERY_EVENTS)
+                            ->whereExists(function ($receipt) {
+                                $receipt->selectRaw('1')->from('dbo.L_MAILITM_EVENTS as receipt')
+                                    ->join('dbo.N_OWN_OFFICES as receipt_office', 'receipt_office.OWN_OFFICE_CD', '=', 'receipt.EVENT_OFFICE_CD')
+                                    ->whereColumn('receipt.MAILITM_PID', 'm.MAILITM_PID')
+                                    ->whereColumn('receipt.EVENT_OFFICE_CD', 'op.EVENT_OFFICE_CD')
+                                    ->where('receipt.EVENT_TYPE_CD', 32)
+                                    ->whereIn('receipt_office.VALID_IND', ['1', '3'])
+                                    ->whereRaw("UPPER(LTRIM(RTRIM(receipt_office.OFFICE_FCD))) LIKE 'BO%'")
+                                    ->whereNotExists(function ($later) {
+                                        $later->selectRaw('1')->from('dbo.L_MAILITM_EVENTS as later')
+                                            ->whereColumn('later.MAILITM_PID', 'receipt.MAILITM_PID')
+                                            ->where(function ($time) {
+                                                $time->whereColumn('later.EVENT_GMT_DT', '>', 'receipt.EVENT_GMT_DT')
+                                                    ->orWhere(fn ($tie) => $tie->whereColumn('later.EVENT_GMT_DT', 'receipt.EVENT_GMT_DT')
+                                                        ->where('later.EVENT_TYPE_CD', '>', 32));
+                                            })
+                                            ->where(function ($movement) {
+                                                $movement->whereIn('later.EVENT_TYPE_CD', IpsDeliveryReceipt::CUSTODY_BREAK_EVENTS)
+                                                    ->orWhere(fn ($otherOffice) => $otherOffice
+                                                        ->whereIn('later.EVENT_TYPE_CD', [32, ...IpsDeliveryReceipt::LOCAL_DELIVERY_EVENTS])
+                                                        ->where(fn ($office) => $office->whereColumn('later.EVENT_OFFICE_CD', '<>', 'receipt.EVENT_OFFICE_CD')
+                                                            ->orWhereNull('later.EVENT_OFFICE_CD')));
                                             });
                                     });
                             });
@@ -1250,16 +1280,18 @@ class IpsRepository
                         || ($eventAt->equalTo($inboundAt) && (int) $event->EVENT_TYPE_CD > (int) $inbound->EVENT_TYPE_CD);
                 });
             });
-            $row->DESTINATION_COUNTRY_INFERRED = trim((string) ($row->DEST_COUNTRY_CD ?? '')) === ''
-                && $originCountry !== '' && $originCountry !== config('ips.destination_country')
-                && $hasBolivianInboundProgress;
             $latestAssignment = $deliveryAssignments->get($row->MAILITM_PID, collect())->first();
             $op = $history->first(fn ($e) => ! in_array((int) $e->EVENT_TYPE_CD, IpsStagePolicy::TECHNICAL_EVENTS, true));
             $currentEvent = $history->first(fn ($e) => (int) $e->EVENT_TYPE_CD === (int) $row->EVT_TYPE_CD
                 && Carbon::parse($e->EVENT_GMT_DT, 'UTC')->equalTo(Carbon::parse($row->EVT_GMT_DT, 'UTC')));
             $row->OP_EVENT_CD = $op?->EVENT_TYPE_CD ?? $row->EVT_TYPE_CD;
             $row->OP_OFFICE_CD = $op?->EVENT_OFFICE_CD ?? $row->EVT_OFFICE_CD;
-            $row->DESTINATION_RECEIPT_CONFIRMED = \App\Support\IpsDeliveryReceipt::fromHistory($history, (int) $row->OP_OFFICE_CD);
+            $row->DESTINATION_RECEIPT_CONFIRMED = IpsDeliveryReceipt::fromHistory($history, (int) $row->OP_OFFICE_CD);
+            $hasLocalDeliveryReceipt = in_array((int) $row->OP_EVENT_CD, IpsDeliveryReceipt::LEGACY_DELIVERY_EVENTS, true)
+                && $row->DESTINATION_RECEIPT_CONFIRMED
+                && str_starts_with(strtoupper(trim((string) ($offices->get($row->OP_OFFICE_CD)?->OFFICE_FCD ?? ''))), 'BO');
+            $row->DESTINATION_COUNTRY_INFERRED = trim((string) ($row->DEST_COUNTRY_CD ?? '')) === ''
+                && ($hasLocalDeliveryReceipt || ($originCountry !== '' && $originCountry !== config('ips.destination_country') && $hasBolivianInboundProgress));
             $row->EVT_LOCAL_OFFSET = $currentEvent?->EVENT_LOCAL_OFFSET;
             $row->NEXT_OFFICE_CD = $op?->NEXT_OFFICE_CD;
             $row->OFFICE_NM = $offices->get($row->OP_OFFICE_CD)?->OFFICE_NM;
