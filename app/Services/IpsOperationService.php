@@ -81,6 +81,9 @@ class IpsOperationService
             if (isset($result['delivery_attempt_return_event_cd'])) {
                 $body['message'] = 'IPS registró el retorno del intento de entrega y la entrega al destinatario.';
             }
+            if (isset($result['customs_return_event_cd'])) {
+                $body['message'] = 'IPS registró la devolución de Aduana (38) y la entrega por ventanilla (37).';
+            }
             $status = $action === 'create' ? 201 : 200;
             $this->finish($id, 'succeeded', $body, $status, $result['customs_return_event_at'] ?? null);
         } catch (IpsOperationException $e) {

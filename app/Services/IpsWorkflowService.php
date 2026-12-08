@@ -27,7 +27,7 @@ class IpsWorkflowService
             if (! $event || trim($event->INB_OTB_IND) !== $definition['direction']) {
                 throw new IpsOperationException('El catálogo IPS no coincide con la configuración.', 503);
             }
-            if ($action !== 'create' && $item && in_array($input['event'], ['EMR', 'CUSTOMS_PRESENT', 'CUSTOMS_INFO', 'EDN', 'EIB', 'EMG', 'CUSTOMS_RETURN', 'HANDOVER_AGENT', 'EDH', 'EDG', 'EMH', 'EMI'], true)) {
+            if ($action !== 'create' && $item && in_array($input['event'], ['EMR', 'CUSTOMS_PRESENT', 'CUSTOMS_INFO', 'CUSTOMS_HOLD', 'EDN', 'EIB', 'EMG', 'CUSTOMS_RETURN', 'HANDOVER_AGENT', 'EDH', 'EDG', 'EMH', 'EMI'], true)) {
                 $this->ips->enrich(collect([$item]));
             }
             $this->validateTransition($action, $input, $item, $event, $definition);
@@ -46,6 +46,9 @@ class IpsWorkflowService
             $date = Carbon::parse($input['occurred_at']);
             $returnAt = ! empty($input['delivery_attempt_return_confirmed'])
                 ? $this->recordDeliveryAttemptReturn($item, $input, $date)
+                : null;
+            $customsReturnAt = ! empty($input['customs_counter_delivery_confirmed'])
+                ? $this->recordCustomsReturnForDelivery($item, $input, $date)
                 : null;
             $parameters = $this->mailParameters($item, $input, $event, $date);
             if ($domesticReceptacle) {
@@ -73,6 +76,9 @@ class IpsWorkflowService
                 in_array($input['event'], ['EMR', 'EMD'], true) ? (int) $input['condition_cd'] : null,
                 ! empty($input['customs_return_destination_confirmed']) ? $parameters['DestCountry'] : null,
             );
+            if ($input['event'] === 'CUSTOMS_HOLD') {
+                $this->ips->verifyCustomsHold($parameters['PId'], $parameters['EventGmtDt'], (int) $input['office_cd']);
+            }
             if ($domesticReceptacle && ! $this->ips->domesticReceptacleLinkExists((string) $domesticReceptacle->DOM_REC_PID, (string) $item->MAILITM_PID)) {
                 throw new IpsOperationException('IPS no confirmÃ³ que el envÃ­o quedÃ³ en la saca nacional. OperaciÃ³n revertida.', 502);
             }
@@ -92,9 +98,16 @@ class IpsWorkflowService
             if (in_array($input['event'], ['EDN', 'EIB'], true)) {
                 $result['next_office_cd'] = $expectedNextOffice;
             }
+            if ($input['event'] === 'CUSTOMS_HOLD') {
+                $result['retention_reason_cd'] = IpsStagePolicy::CUSTOMS_HOLD_REASON;
+            }
             if ($returnAt !== null) {
                 $result['delivery_attempt_return_event_cd'] = (int) config('ips.events.EDH.id');
                 $result['delivery_attempt_return_event_at'] = $returnAt->copy()->utc()->format('Y-m-d\TH:i:sP');
+            }
+            if ($customsReturnAt !== null) {
+                $result['customs_return_event_cd'] = (int) config('ips.events.CUSTOMS_RETURN.id');
+                $result['customs_return_event_at'] = $customsReturnAt->copy()->utc()->format('Y-m-d\TH:i:sP');
             }
             if ($domesticReceptacle) {
                 $result['domestic_receptacle'] = [
@@ -131,6 +144,32 @@ class IpsWorkflowService
         return $returnAt;
     }
 
+    private function recordCustomsReturnForDelivery(object $item, array $input, Carbon $deliveryAt): Carbon
+    {
+        $definition = config('ips.events.CUSTOMS_RETURN');
+        $event = $this->ips->event($definition['id']);
+        if (! $event || trim($event->INB_OTB_IND) !== $definition['direction']
+            || (int) ($event->RESULT_STATE_IND_CD ?? -1) !== 0) {
+            throw new IpsOperationException('El catálogo IPS no habilita la devolución de Aduana.', 503);
+        }
+        if (! $this->ips->compatible((int) $item->STATE_IND_CD, (int) $event->EVENT_TYPE_CD)) {
+            throw new IpsOperationException('El catálogo IPS no permite la devolución de Aduana en el estado actual.', 409);
+        }
+
+        $returnAt = $deliveryAt->copy()->subSecond();
+        if ($returnAt->lessThanOrEqualTo(Carbon::parse($item->EVT_GMT_DT, 'UTC'))) {
+            throw new IpsOperationException('La devolución debe quedar después del último movimiento y antes de la entrega.', 422);
+        }
+
+        $returnInput = array_replace($input, ['event' => 'CUSTOMS_RETURN', 'delivery_location' => null]);
+        $parameters = $this->mailParameters($item, $returnInput, $event, $returnAt);
+        $this->ips->callProcedure('SP_SET_MAILITM', $parameters);
+        $this->ips->verifyWrite($parameters['PId'], (int) $event->EVENT_TYPE_CD, $parameters['EventGmtDt'], null,
+            null, $parameters['ReceptaclePId'], null, $parameters['DestCountry']);
+
+        return $returnAt;
+    }
+
     private function autofillDeliveryInput(string $action, array $input, ?object $item): array
     {
         if ($action === 'create' || ($input['event'] ?? null) !== 'EMI' || ! $item) {
@@ -153,6 +192,11 @@ class IpsWorkflowService
     private function validateTransition(string $action, array $input, ?object $item, object $event, array $definition): void
     {
         $returnConfirmed = ! empty($input['delivery_attempt_return_confirmed']);
+        $customsDelivery = ! empty($input['customs_counter_delivery_confirmed']);
+        if ($customsDelivery && ($action === 'create' || $input['event'] !== 'EMI' || $returnConfirmed
+            || ($input['delivery_mode'] ?? null) !== 'NO_DOMICILIARIA' || empty($input['actor_user_pid']))) {
+            throw new IpsOperationException('La devolución de Aduana con entrega requiere confirmar el retorno físico y entregar por ventanilla con el usuario IPS vinculado.', 422);
+        }
         if ($returnConfirmed && ($action === 'create' || $input['event'] !== 'EMI')) {
             throw new IpsOperationException('El retorno del intento solo se registra junto con la entrega.', 422);
         }
@@ -231,16 +275,22 @@ class IpsWorkflowService
             ! Carbon::parse($item->EVT_GMT_DT, 'UTC')->equalTo(Carbon::parse($input['expected_event_at']))) {
             throw new IpsOperationException('El estado cambió desde la consulta. Actualice el paquete.');
         }
-        if ($input['event'] === 'EMI' && ! \App\Support\IpsDeliveryReceipt::confirmed($this->ips->present($item), (int) $input['office_cd'])) {
+        if ($input['event'] === 'EMI' && ! $customsDelivery
+            && ! \App\Support\IpsDeliveryReceipt::confirmed($this->ips->present($item), (int) $input['office_cd'])) {
             throw new IpsOperationException('Primero debes recibir el paquete en esta oficina (evento 32). Después podrás registrar la baja.', 409);
         }
         if (Carbon::parse($input['occurred_at'])->lessThanOrEqualTo(Carbon::parse($item->EVT_GMT_DT, 'UTC'))) {
             throw new IpsOperationException('El evento debe ser posterior al último movimiento.', 422);
         }
-        if (! $this->ips->compatible((int) $item->STATE_IND_CD, (int) $event->EVENT_TYPE_CD)) {
+        if (! $this->ips->compatible($customsDelivery ? 0 : (int) $item->STATE_IND_CD, (int) $event->EVENT_TYPE_CD)) {
             throw new IpsOperationException('La transición no está permitida por el catálogo de estados IPS.');
         }
         $customsEvents = ['CUSTOMS_PRESENT', 'CUSTOMS_INFO', 'CUSTOMS_RETURN'];
+        $customsHold = $input['event'] === 'CUSTOMS_HOLD';
+        if ($customsHold && ((int) $event->RESULT_STATE_IND_CD !== 1 || empty($input['physical_receipt_confirmed'])
+            || empty($input['actor_user_pid']) || filled($input['customs_release_status_cd'] ?? null))) {
+            throw new IpsOperationException('Confirma la recepción física con el usuario IPS vinculado para conservar el envío en Aduana.', 422);
+        }
         $destinationCountry = trim((string) ($item->DEST_COUNTRY_CD ?? ''));
         $currentPackage = $this->ips->present($item);
         if ($input['event'] === 'CUSTOMS_RETURN') {
@@ -263,7 +313,11 @@ class IpsWorkflowService
         if (in_array($input['event'], $customsEvents, true) && $destinationCountry === '') {
             $destinationCountry = app(CustomsDestinationResolver::class)->forIpsItem($item);
         }
-        if ($destinationCountry === config('ips.destination_country') && trim((string) ($item->DEST_COUNTRY_CD ?? '')) === '') {
+        if ($customsDelivery && $destinationCountry === '') {
+            // The counter confirmation includes checking the physical label for a Bolivian destination.
+            $destinationCountry = config('ips.destination_country');
+        }
+        if (! $customsHold && $destinationCountry === config('ips.destination_country') && trim((string) ($item->DEST_COUNTRY_CD ?? '')) === '') {
             // Save the verified destination together with the postal event.
             $item->DEST_COUNTRY_CD = $destinationCountry;
         }
@@ -276,7 +330,8 @@ class IpsWorkflowService
         }
         if ($definition['direction'] === 'I'
             && $destinationCountry !== config('ips.destination_country')
-            && ! $unregisteredDestinationReceiptConfirmed) {
+            && ! $unregisteredDestinationReceiptConfirmed
+            && ! ($customsHold && $destinationCountry === '')) {
             throw new IpsOperationException('Este flujo de entrega solo opera envíos con destino Bolivia.');
         }
         if (isset($input['actor_user_pid'])) {
@@ -290,7 +345,7 @@ class IpsWorkflowService
                 throw new IpsOperationException('La oficina no corresponde al usuario IPS vinculado.', 403);
             }
         }
-        if (in_array($input['event'], ['EMR', 'CUSTOMS_PRESENT', 'CUSTOMS_INFO', 'EDN', 'EIB', 'EMG', 'CUSTOMS_RETURN', 'HANDOVER_AGENT', 'EDH', 'EDG', 'EMH', 'EMI'], true)) {
+        if (in_array($input['event'], ['EMR', 'CUSTOMS_PRESENT', 'CUSTOMS_INFO', 'CUSTOMS_HOLD', 'EDN', 'EIB', 'EMG', 'CUSTOMS_RETURN', 'HANDOVER_AGENT', 'EDH', 'EDG', 'EMH', 'EMI'], true)) {
             $package = $this->ips->present($item);
             if (in_array($input['event'], $customsEvents, true) && trim((string) ($package['destination_country'] ?? '')) === '') {
                 $package['destination_country'] = $destinationCountry;
@@ -298,7 +353,11 @@ class IpsWorkflowService
             if ($input['event'] === 'CUSTOMS_RETURN') {
                 $package['customs_return_office_cds'] = $currentPackage['customs_return_office_cds'] ?? [];
             }
-            $requiredAction = $returnConfirmed ? 'DELIVER_AFTER_ATTEMPT' : $input['event'];
+            $requiredAction = match (true) {
+                $customsDelivery => 'DELIVER_AFTER_CUSTOMS',
+                $returnConfirmed => 'DELIVER_AFTER_ATTEMPT',
+                default => $input['event'],
+            };
             $routeMismatchConfirmed = $input['event'] === 'EMG' && ! empty($input['route_mismatch_confirmed']);
             if ($routeMismatchConfirmed && ! $stagePolicy->isRouteMismatchReceiptCandidate($package, (int) $input['office_cd'])) {
                 throw new IpsOperationException('La confirmación de ruta distinta no corresponde a este paquete y oficina.', 409);
@@ -445,7 +504,7 @@ class IpsWorkflowService
             'Workstation' => (int) config('ips.workstation_pid'),
             'NextOffice' => match ($input['event']) {
                 'EDN' => (int) $input['next_office_cd'],
-                'EIB' => isset($item->NEXT_OFFICE_CD) ? (int) $item->NEXT_OFFICE_CD : null,
+                'EIB', 'CUSTOMS_HOLD' => isset($item->NEXT_OFFICE_CD) ? (int) $item->NEXT_OFFICE_CD : null,
                 default => null,
             },
             'InnerBagPId' => $item?->EVT_INNRBAG_PID,
@@ -454,6 +513,7 @@ class IpsWorkflowService
             'CustomsOffice' => $input['customs_office_cd'] ?? null,
             'CustomsOfficeType' => $input['customs_office_type_cd'] ?? null,
             'CustomsReleaseStatus' => $input['customs_release_status_cd'] ?? null,
+            'RetentionReason' => $input['event'] === 'CUSTOMS_HOLD' ? IpsStagePolicy::CUSTOMS_HOLD_REASON : null,
             'DeliveryAgent' => isset($input['delivery_agent_cd']) ? strtoupper($input['delivery_agent_cd']) : null,
             'DelivInfoValid' => in_array($input['event'], ['EMI', 'EMH'], true) ? '1' : '0',
             'Signatory' => $input['event'] === 'EMI' ? ($input['signatory'] ?? null) : null,

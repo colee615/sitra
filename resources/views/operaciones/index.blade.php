@@ -75,6 +75,7 @@
                     <div class="col-md-4 form-group"><label for="event">Movimiento</label><select id="event" name="event" class="form-control" required>
                         <option value="">Seleccionar movimiento</option>
                         @foreach(config('ips.events') as $code => $definition)
+                            @continue($code === 'CUSTOMS_HOLD')
                             @unless($definition['create'])
                                 @unless(in_array($code, $visibleActions, true)) @continue @endunless
                                 @if($code === 'EIB' && $package['domestic_receptacles']->isEmpty()) @continue @endif

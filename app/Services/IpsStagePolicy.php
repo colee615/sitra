@@ -5,6 +5,8 @@ namespace App\Services;
 /** Operational labels are distinct from IPS container/customs state codes. */
 class IpsStagePolicy
 {
+    public const CUSTOMS_HOLD_REASON = 65;
+
     public const TECHNICAL_EVENTS = [41, 60, 61, 62, 63, 64, 65, 66, 67, 79];
     public const BOLIVIAN_INBOUND_PROGRESS_EVENTS = [13, 32, 35, 36, 38, 39, 74, 75, 1251];
     // IA0, IA1 and IA9 authorize import; IA1 may still require duties to be collected.
@@ -85,6 +87,31 @@ class IpsStagePolicy
         bool $unregisteredDestinationReceiptConfirmed = false
     ): array
     {
+        $actions = $this->postalActions($package, $office, $routeMismatchConfirmed, $unregisteredDestinationReceiptConfirmed);
+        if ($this->canDeliverAfterCustoms($package, $office)) {
+            $actions[] = 'DELIVER_AFTER_CUSTOMS';
+        }
+
+        return $actions;
+    }
+
+    public function canDeliverAfterCustoms(array $package, int $office): bool
+    {
+        $event = (int) ($package['operational_event_cd'] ?? $package['event_cd'] ?? 0);
+        $currentOffice = (int) ($package['operational_office_cd'] ?? $package['office_cd'] ?? 0);
+        $release = strtoupper(trim((string) ($package['customs_release_status_cd'] ?? '')));
+
+        return $office > 0
+            && $currentOffice === $office
+            && in_array($event, [31, 34], true)
+            && (int) ($package['state_cd'] ?? -1) === 1
+            && empty($package['terminal'])
+            && in_array($package['destination_country'] ?? '', ['', config('ips.destination_country')], true)
+            && ($release === '' || in_array($release, self::CUSTOMS_RELEASE_RETURN_STATUSES, true));
+    }
+
+    private function postalActions(array $package, int $office, bool $routeMismatchConfirmed, bool $unregisteredDestinationReceiptConfirmed): array
+    {
         $event = (int) ($package['operational_event_cd'] ?? $package['event_cd']);
         $state = $package['state_cd'];
         $currentOffice = (int) ($package['operational_office_cd'] ?? $package['office_cd']);
@@ -98,6 +125,15 @@ class IpsStagePolicy
         }
         if (! empty($package['legacy_customs_return']) && $event === 34 && $state === 1) {
             return $this->allowsLegacyCustomsReturn($package, $office) ? ['CUSTOMS_RETURN'] : [];
+        }
+        if ($event === 31 && $state === 1 && $office > 0 && empty($package['terminal'])
+            && in_array($package['destination_country'] ?? '', ['', 'BO'], true)
+            && ($next === null || in_array($office, [$currentOffice, (int) $next], true))) {
+            if (($package['destination_country'] ?? '') === 'BO' && $currentOffice === $office) {
+                return $customsReturnAtOffice ? ['CUSTOMS_HOLD', 'CUSTOMS_INFO', 'CUSTOMS_RETURN'] : ['CUSTOMS_HOLD', 'CUSTOMS_INFO'];
+            }
+
+            return ['CUSTOMS_HOLD'];
         }
         if (($package['destination_country'] ?? '') === 'BO' && empty($package['terminal'])) {
             if (($package['origin_country'] ?? '') !== 'BO'
@@ -118,9 +154,6 @@ class IpsStagePolicy
                 // A national sack can carry a customs-observed LX item to its destination.
                 // The destination operator records the actual customs outcome (34).
                 return ['CUSTOMS_INFO'];
-            }
-            if ($event === 31 && $state === 1 && $currentOffice === $office) {
-                return $customsReturnAtOffice ? ['CUSTOMS_INFO', 'CUSTOMS_RETURN'] : ['CUSTOMS_INFO'];
             }
             if ($event === 34 && $state === 1) {
                 if (! empty($package['destination_customs_route'])) {

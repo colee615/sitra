@@ -1102,7 +1102,7 @@ class IpsRepository
             'events' => $this->connection()->table('dbo.L_MAILITM_EVENTS as e')
                 ->leftJoin('dbo.C_EVENT_TYPES as t', 't.EVENT_TYPE_CD', '=', 'e.EVENT_TYPE_CD')
                 ->where('e.MAILITM_PID', $item->MAILITM_PID)->orderByDesc('e.EVENT_GMT_DT')->orderByDesc('e.EVENT_TYPE_CD')
-                ->get(['e.EVENT_TYPE_CD', 'e.EVENT_GMT_DT', 'e.EVENT_LOCAL_OFFSET', 'e.EVENT_OFFICE_CD', 'e.CUSTOMS_RELEASE_STATUS_CD', 'e.NEXT_OFFICE_CD', 't.EVENT_TYPE_NM'])
+                ->get(['e.EVENT_TYPE_CD', 'e.EVENT_GMT_DT', 'e.EVENT_LOCAL_OFFSET', 'e.EVENT_OFFICE_CD', 'e.CUSTOMS_RELEASE_STATUS_CD', 'e.RETENTION_REASON_CD', 'e.NEXT_OFFICE_CD', 't.EVENT_TYPE_NM'])
                 ->map(function ($event) {
                     return (object) array_merge(
                         (array) $event,
@@ -1292,6 +1292,7 @@ class IpsRepository
                 && str_starts_with(strtoupper(trim((string) ($offices->get($previousOperational->EVENT_OFFICE_CD)?->OFFICE_FCD ?? ''))), 'BO');
             $customsEvent = (int) ($op?->EVENT_TYPE_CD ?? 0) === 34 ? $op : $currentEvent;
             $row->CUSTOMS_RELEASE_STATUS_CD = $customsEvent->CUSTOMS_RELEASE_STATUS_CD ?? null;
+            $row->RETENTION_REASON_CD = $customsEvent->RETENTION_REASON_CD ?? null;
         }
 
         foreach ($rows as $row) {
@@ -1336,6 +1337,7 @@ class IpsRepository
             'product_type' => trim($item->PRODUCT_TYPE_CD ?? ''),
             'dutiable_ind' => $item->DUTIABLE_IND ?? null,
             'customs_release_status_cd' => isset($item->CUSTOMS_RELEASE_STATUS_CD) ? trim((string) $item->CUSTOMS_RELEASE_STATUS_CD) : null,
+            'retention_reason_cd' => isset($item->RETENTION_REASON_CD) ? (int) $item->RETENTION_REASON_CD : null,
             'destination_customs_route' => (bool) ($item->DESTINATION_CUSTOMS_ROUTE ?? false),
             'legacy_customs_return' => (bool) ($item->LEGACY_CUSTOMS_RETURN ?? false),
             'postal_status_cd' => isset($item->POSTAL_STATUS_CD) ? (int) $item->POSTAL_STATUS_CD : null,
@@ -1452,6 +1454,17 @@ class IpsRepository
             }
         } while ($statement->nextRowset());
         $statement->closeCursor();
+    }
+
+    public function verifyCustomsHold(string $pid, string $date, int $office): void
+    {
+        $event = $this->connection()->table('dbo.L_MAILITM_EVENTS')->where('MAILITM_PID', $pid)
+            ->where('EVENT_TYPE_CD', 34)->where('EVENT_GMT_DT', $date)->where('EVENT_OFFICE_CD', $office)
+            ->first(['RETENTION_REASON_CD', 'CUSTOMS_RELEASE_STATUS_CD']);
+        if (! $event || (int) $event->RETENTION_REASON_CD !== IpsStagePolicy::CUSTOMS_HOLD_REASON
+            || trim((string) $event->CUSTOMS_RELEASE_STATUS_CD) !== '') {
+            throw new IpsOperationException('IPS no confirmó el motivo de retención aduanera. Operación revertida.', 502);
+        }
     }
 
     public function verifyWrite(

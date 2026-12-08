@@ -14,7 +14,8 @@ class IpsWriteRequest extends FormRequest
             return false;
         }
         if ($this->is('api/*') && $this->input('event') === 'EMI') {
-            return $this->user()->tokenCan('ips.deliver');
+            return $this->user()->tokenCan('ips.deliver')
+                && (! $this->boolean('customs_counter_delivery_confirmed') || $this->user()->tokenCan('ips.events'));
         }
 
         return true;
@@ -47,6 +48,7 @@ class IpsWriteRequest extends FormRequest
         $creating = ($this->route()->defaults['ips_action'] ?? '') === 'create';
         $receptacleAction = ($this->route()->defaults['ips_action'] ?? '') === 'receptacle';
         $delivery = ! $creating && $this->input('event') === 'EMI';
+        $customsDelivery = $delivery && $this->boolean('customs_counter_delivery_confirmed');
         $inboundReceipt = in_array($this->input('event'), ['EMR', 'EMD'], true);
         $requiresReceptacle = $inboundReceipt || $this->input('event') === 'CUSTOMS_RETURN';
         $receptacleEvent = $receptacleAction ? array_keys(config('ips.receptacle_events', [])) : [];
@@ -57,27 +59,29 @@ class IpsWriteRequest extends FormRequest
             'event' => ['required', Rule::in($creating ? ['EMA', 'EMD', 'EMG'] : ($receptacleAction ? $receptacleEvent : array_keys(config('ips.events'))))],
             'occurred_at' => [$delivery ? 'sometimes' : 'required', 'date_format:Y-m-d\TH:i:sP', 'before_or_equal:now'],
             'office_cd' => [$delivery ? 'sometimes' : 'required', 'integer', 'min:0', 'max:32767'],
-            'expected_event_cd' => [$creating ? 'prohibited' : ($delivery ? 'sometimes' : 'required'), 'integer'],
-            'expected_event_at' => [$creating ? 'prohibited' : ($delivery ? 'sometimes' : 'required'), 'date_format:Y-m-d\TH:i:sP,Y-m-d\TH:i:s.vP'],
+            'expected_event_cd' => [$creating ? 'prohibited' : ($delivery && ! $customsDelivery ? 'sometimes' : 'required'), 'integer'],
+            'expected_event_at' => [$creating ? 'prohibited' : ($delivery && ! $customsDelivery ? 'sometimes' : 'required'), 'date_format:Y-m-d\TH:i:sP,Y-m-d\TH:i:s.vP'],
             'next_office_cd' => [Rule::requiredIf($this->input('event') === 'EDN'), 'nullable', 'integer', 'min:0', 'max:32767'],
             'domestic_receptacle_pid' => [Rule::requiredIf($this->input('event') === 'EIB'), 'nullable', 'uuid'],
             'receptacle_pid' => [Rule::requiredIf($requiresReceptacle), 'nullable', Rule::prohibitedIf(($creating && $this->input('event') === 'EMG') || (! $creating && ! in_array($this->input('event'), ['EMR', 'CUSTOMS_RETURN'], true))), 'uuid'],
             'signatory' => ['nullable', 'string', 'max:64'],
             'delivery_mode' => [$delivery ? 'sometimes' : Rule::requiredIf($this->input('event') === 'EMI'), 'nullable', Rule::in(['DOMICILIARIA', 'NO_DOMICILIARIA'])],
             'delivery_attempt_return_confirmed' => [Rule::prohibitedIf(! $delivery), 'sometimes', 'boolean', 'accepted'],
+            'customs_counter_delivery_confirmed' => [Rule::prohibitedIf(! $delivery || ! $this->is('api/*')), 'sometimes', 'boolean', 'accepted'],
             'delivery_agent_cd' => [Rule::requiredIf($this->input('event') === 'HANDOVER_AGENT'), 'nullable', 'string', 'size:2', 'regex:/^[A-Za-z0-9]{2}$/'],
             'customs_office_cd' => [Rule::requiredIf($this->input('event') === 'CUSTOMS_PRESENT'), 'nullable', 'integer', 'min:1', 'max:32767'],
             'customs_office_type_cd' => [Rule::requiredIf($this->input('event') === 'CUSTOMS_PRESENT'), 'nullable', 'string', 'max:3', 'regex:/^[A-Za-z0-9]+$/'],
-            'customs_release_status_cd' => [Rule::requiredIf($this->input('event') === 'CUSTOMS_INFO'), 'nullable', 'string', 'max:3', 'regex:/^[A-Za-z0-9]+$/'],
+            'customs_release_status_cd' => [Rule::requiredIf($this->input('event') === 'CUSTOMS_INFO'), Rule::prohibitedIf($this->input('event') === 'CUSTOMS_HOLD'), 'nullable', 'string', 'max:3', 'regex:/^[A-Za-z0-9]+$/'],
             'customs_return_confirmed' => ['prohibited'],
             'customs_return_destination_confirmed' => [Rule::prohibitedIf($this->input('event') !== 'CUSTOMS_RETURN'), 'sometimes', 'boolean', 'accepted'],
             'time_reason' => ['nullable', 'string', 'max:255'],
-            'actor_user_pid' => ['sometimes', 'integer', 'min:1', 'max:32767'],
+            'actor_user_pid' => [$this->input('event') === 'CUSTOMS_HOLD' || $customsDelivery ? 'required' : 'sometimes', 'integer', 'min:1', 'max:32767'],
             'external_actor_id' => ['sometimes', 'string', 'max:80'],
             'physical_receipt_confirmed' => [
-                Rule::excludeIf(! in_array($this->input('event'), ['EMG', 'EMR', 'EMD', 'CUSTOMS_INFO', 'CUSTOMS_RETURN', 'RECEPTACLE_RECEIVE'], true)),
+                Rule::excludeIf(! in_array($this->input('event'), ['EMG', 'EMR', 'EMD', 'CUSTOMS_INFO', 'CUSTOMS_HOLD', 'CUSTOMS_RETURN', 'RECEPTACLE_RECEIVE'], true)),
+                $this->input('event') === 'CUSTOMS_HOLD' ? 'required' : 'sometimes',
                 Rule::requiredIf(in_array($this->input('event'), ['EMG', 'EMR', 'EMD', 'CUSTOMS_RETURN', 'RECEPTACLE_RECEIVE'], true)),
-                'sometimes', 'boolean', 'accepted',
+                'boolean', 'accepted',
             ],
             'route_mismatch_confirmed' => [Rule::prohibitedIf($this->input('event') !== 'EMG'), 'sometimes', 'boolean', 'accepted'],
             'unregistered_destination_receipt_confirmed' => [Rule::prohibitedIf($this->input('event') !== 'EMG'), 'sometimes', 'boolean', 'accepted'],

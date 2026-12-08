@@ -82,7 +82,11 @@ class IpsWorkflowTest extends TestCase
         $definition = config('ips.events.'.$code);
         $repo->shouldReceive('event')->once()->with($definition['id'])->andReturn((object) [
             'EVENT_TYPE_CD' => $definition['id'], 'INB_OTB_IND' => $definition['direction'],
-            'RESULT_STATE_IND_CD' => $code === 'EMI' ? 5 : 0,
+            'RESULT_STATE_IND_CD' => match ($code) {
+                'EMI' => 5,
+                'CUSTOMS_HOLD' => 1,
+                default => 0,
+            },
         ]);
         $repo->shouldReceive('reference')->andReturn(true);
         $repo->shouldReceive('eventExists')->andReturn($terminal);
@@ -178,6 +182,61 @@ class IpsWorkflowTest extends TestCase
         (new IpsWorkflowService($repo))->execute('event', $this->input(['expected_event_cd' => 36, 'delivery_mode' => 'NO_DOMICILIARIA']));
     }
 
+    public static function customsDeliveryOutcomes(): array
+    {
+        return [[31, false], [34, false], [34, true]];
+    }
+
+    #[DataProvider('customsDeliveryOutcomes')]
+    public function test_customs_return_and_counter_delivery_commit_or_roll_back_together(int $previousEvent, bool $failDelivery): void
+    {
+        $connection = DB::connection('sqlite');
+        $connection->statement('CREATE TABLE simulated_customs_delivery (code INTEGER, occurred_at TEXT, state INTEGER, signatory TEXT)');
+        $code = 'LX088737892NL';
+        $item = $this->item([
+            'MAILITM_FID' => $code, 'EVT_TYPE_CD' => $previousEvent, 'STATE_IND_CD' => 1, 'DEST_COUNTRY_CD' => null,
+            'RETENTION_REASON_CD' => 65, 'DESTINATION_RECEIPT_CONFIRMED' => false,
+        ]);
+        $repo = $this->repository($item, trackingCode: $code, connection: $connection);
+        $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => 1]);
+        $repo->shouldReceive('event')->once()->with(38)->andReturn((object) [
+            'EVENT_TYPE_CD' => 38, 'INB_OTB_IND' => 'I', 'RESULT_STATE_IND_CD' => 0,
+        ]);
+        $repo->shouldReceive('callProcedure')->twice()->with('SP_SET_MAILITM', Mockery::type('array'))
+            ->andReturnUsing(function ($procedure, $parameters) use ($connection) {
+                $this->assertSame(1, $connection->transactionLevel());
+                $this->assertSame('BO', $parameters['DestCountry']);
+                $connection->table('simulated_customs_delivery')->insert([
+                    'code' => $parameters['EventType'], 'occurred_at' => $parameters['EventGmtDt'],
+                    'state' => $parameters['StateInd'], 'signatory' => $parameters['Signatory'],
+                ]);
+            });
+        $repo->shouldReceive('verifyWrite')->once()->ordered()
+            ->with($item->MAILITM_PID, 38, '2026-01-02 15:59:59', null, null, null, null, 'BO');
+        $delivery = $repo->shouldReceive('verifyWrite')->once()->ordered()
+            ->with($item->MAILITM_PID, 37, '2026-01-02 16:00:00', 'Receptor', null, null, null, null);
+        if ($failDelivery) {
+            $delivery->andThrow(new IpsOperationException('Entrega sin confirmar.', 502));
+        }
+
+        try {
+            $result = (new IpsWorkflowService($repo))->execute('event', $this->input([
+                'codigo' => $code, 'expected_event_cd' => $previousEvent, 'actor_user_pid' => 73,
+                'delivery_mode' => 'NO_DOMICILIARIA', 'customs_counter_delivery_confirmed' => true,
+            ]));
+            $this->assertFalse($failDelivery);
+            $this->assertSame(38, $result['customs_return_event_cd']);
+            $this->assertSame(37, $result['event_cd']);
+        } catch (IpsOperationException $exception) {
+            $this->assertTrue($failDelivery, $exception->getMessage());
+            $this->assertSame(502, $exception->status);
+        }
+
+        $movements = $connection->table('simulated_customs_delivery')->orderBy('occurred_at')->get()
+            ->map(fn ($event) => [$event->code, $event->state, $event->signatory])->all();
+        $this->assertSame($failDelivery ? [] : [[38, 0, null], [37, 5, 'Receptor']], $movements);
+    }
+
     public function test_delivery_autofills_ips_web_client_fields_from_current_package(): void
     {
         Carbon::setTestNow('2026-01-02 16:00:00');
@@ -248,6 +307,31 @@ class IpsWorkflowTest extends TestCase
         ]));
 
         $this->assertSame(38, $result['event_cd']);
+    }
+
+    public function test_customs_hold_records_event_34_and_keeps_the_package_in_customs(): void
+    {
+        $code = 'LX088737892NL';
+        $item = $this->item([
+            'MAILITM_FID' => $code, 'EVT_TYPE_CD' => 31, 'EVT_OFFICE_CD' => 6, 'STATE_IND_CD' => 1,
+            'DEST_COUNTRY_CD' => null, 'DESTINATION_RECEIPT_CONFIRMED' => false,
+        ]);
+        $repo = $this->repository($item, 'CUSTOMS_HOLD', trackingCode: $code);
+        $repo->shouldReceive('user')->once()->with(73)->andReturn(['office_cd' => 1]);
+        $repo->shouldReceive('callProcedure')->once()->with('SP_SET_MAILITM', Mockery::on(fn ($p) =>
+            $p['EventType'] === 34 && $p['StateInd'] === 1 && $p['RetentionReason'] === 65
+            && $p['CustomsReleaseStatus'] === null && $p['Office'] === 1 && $p['DestCountry'] === null
+        ));
+        $repo->shouldReceive('verifyWrite')->once();
+        $repo->shouldReceive('verifyCustomsHold')->once()->with($item->MAILITM_PID, '2026-01-02 16:00:00', 1);
+
+        $result = (new IpsWorkflowService($repo))->execute('event', $this->input([
+            'codigo' => $code, 'event' => 'CUSTOMS_HOLD', 'expected_event_cd' => 31, 'actor_user_pid' => 73,
+            'physical_receipt_confirmed' => true,
+        ]));
+
+        $this->assertSame(34, $result['event_cd']);
+        $this->assertSame(65, $result['retention_reason_cd']);
     }
 
     public function test_customs_return_and_dispatch_allow_receipt_in_the_destination_office(): void

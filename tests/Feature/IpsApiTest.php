@@ -157,6 +157,34 @@ class IpsApiTest extends TestCase
         $this->assertDatabaseCount('ips_operations', 1);
     }
 
+    public function test_delivery_permission_alone_cannot_record_customs_return(): void
+    {
+        $this->withToken($this->token(['ips.deliver']))->withHeader('Idempotency-Key', 'customs-return-permission-test')
+            ->postJson('/api/v1/ips/paquetes/TEST01/entrega', $this->delivery() + ['customs_counter_delivery_confirmed' => true])
+            ->assertForbidden();
+        $this->assertDatabaseCount('ips_operations', 0);
+    }
+
+    public function test_customs_counter_delivery_replays_both_movements_under_one_key(): void
+    {
+        $workflow = Mockery::mock(IpsWorkflowService::class);
+        $workflow->shouldReceive('execute')->once()->with('event', Mockery::on(fn ($input) => $input['event'] === 'EMI'
+            && $input['expected_event_cd'] === 34 && $input['customs_counter_delivery_confirmed'] === true))
+            ->andReturn(['event_cd' => 37, 'customs_return_event_cd' => 38]);
+        $this->app->instance(IpsWorkflowService::class, $workflow);
+        $this->withToken($this->token(['ips.events', 'ips.deliver']))->withHeader('Idempotency-Key', 'customs-counter-delivery-test');
+        $payload = array_replace($this->delivery(), [
+            'expected_event_cd' => 34, 'actor_user_pid' => 73, 'delivery_mode' => 'NO_DOMICILIARIA',
+            'customs_counter_delivery_confirmed' => true,
+        ]);
+
+        $first = $this->postJson('/api/v1/ips/paquetes/TEST01/entrega', $payload)
+            ->assertOk()->assertJsonPath('data.customs_return_event_cd', 38)->assertJsonPath('data.event_cd', 37);
+        $this->postJson('/api/v1/ips/paquetes/TEST01/entrega', $payload)
+            ->assertOk()->assertHeader('Idempotency-Replayed', 'true')->assertExactJson($first->json());
+        $this->assertDatabaseCount('ips_operations', 1);
+    }
+
     public function test_delivery_requires_only_idempotency_before_autofill(): void
     {
         $this->withToken($this->token(['ips.deliver']))->postJson('/api/v1/ips/paquetes/TEST01/entrega', [])

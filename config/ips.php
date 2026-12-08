@@ -39,6 +39,7 @@ return [
         'EMR' => ['id' => 30, 'name' => 'Recibir en oficina de intercambio', 'create' => false, 'direction' => 'I'],
         'CUSTOMS_PRESENT' => ['id' => 31, 'name' => 'Enviar envío a Aduana', 'create' => false, 'direction' => 'I'],
         'CUSTOMS_INFO' => ['id' => 34, 'name' => 'Registrar información aduanera', 'create' => false, 'direction' => 'I'],
+        'CUSTOMS_HOLD' => ['id' => 34, 'name' => 'Recibir y mantener en Aduana', 'create' => false, 'direction' => 'I'],
         'EDN' => ['id' => 35, 'name' => 'Despacho a una ubicación nacional', 'create' => false, 'direction' => 'I'],
         'EIB' => ['id' => 13, 'name' => 'Incorporación a saca nacional', 'create' => false, 'direction' => 'U'],
         'EMG' => ['id' => 32, 'name' => 'Recepción en oficina de entrega', 'create' => false, 'direction' => 'I'],
