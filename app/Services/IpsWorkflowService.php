@@ -17,7 +17,10 @@ class IpsWorkflowService
 
         return $this->ips->connection()->transaction(function () use ($action, $input) {
             $this->ips->lockCode($input['codigo']);
-            $item = $this->ips->find($input['codigo'], true);
+            if ($action !== 'create' && $this->ips->countByIdentifier($input['codigo']) > 1) {
+                throw new IpsOperationException('El código está duplicado. Revisa si el envío ya está registrado y corrige el código antes de recibir o entregar.', 409);
+            }
+            $item = $this->ips->find($input['codigo'], true, $input['mailitm_pid'] ?? null);
             $input = $this->autofillDeliveryInput($action, $input, $item);
             $definition = config('ips.events.'.$input['event']);
             if (! $definition) {
@@ -193,6 +196,7 @@ class IpsWorkflowService
     {
         $returnConfirmed = ! empty($input['delivery_attempt_return_confirmed']);
         $customsDelivery = ! empty($input['customs_counter_delivery_confirmed']);
+        $manualReceiptConfirmed = $input['event'] === 'EMG' && ! empty($input['manual_receipt_confirmed']);
         if ($customsDelivery && ($action === 'create' || $input['event'] !== 'EMI' || $returnConfirmed
             || ($input['delivery_mode'] ?? null) !== 'NO_DOMICILIARIA' || empty($input['actor_user_pid']))) {
             throw new IpsOperationException('La devolución de Aduana con entrega requiere confirmar el retorno físico y entregar por ventanilla con el usuario IPS vinculado.', 422);
@@ -265,10 +269,13 @@ class IpsWorkflowService
         if (! $item) {
             throw new IpsOperationException('Paquete no encontrado en IPS.', 404);
         }
+        if ($manualReceiptConfirmed && (empty($input['mailitm_pid']) || empty($input['physical_receipt_confirmed']) || empty($input['actor_user_pid']))) {
+            throw new IpsOperationException('La recepción manual requiere el registro exacto de IPS, confirmación física y usuario vinculado.', 422);
+        }
         if (! $this->ips->reference('N_OWN_OFFICES', 'OWN_OFFICE_CD', $input['office_cd'])) {
             throw new IpsOperationException('La oficina no está activa en IPS.', 422);
         }
-        if ((int) $item->STATE_IND_CD === 5 || $this->ips->eventExists($item->MAILITM_PID, [37, 76])) {
+        if (! $manualReceiptConfirmed && ((int) $item->STATE_IND_CD === 5 || $this->ips->eventExists($item->MAILITM_PID, [37, 76]))) {
             throw new IpsOperationException('El paquete ya fue entregado o su importación terminó.');
         }
         if ((int) $item->EVT_TYPE_CD !== (int) $input['expected_event_cd'] ||
@@ -282,7 +289,7 @@ class IpsWorkflowService
         if (Carbon::parse($input['occurred_at'])->lessThanOrEqualTo(Carbon::parse($item->EVT_GMT_DT, 'UTC'))) {
             throw new IpsOperationException('El evento debe ser posterior al último movimiento.', 422);
         }
-        if (! $this->ips->compatible($customsDelivery ? 0 : (int) $item->STATE_IND_CD, (int) $event->EVENT_TYPE_CD)) {
+        if (! $manualReceiptConfirmed && ! $this->ips->compatible($customsDelivery ? 0 : (int) $item->STATE_IND_CD, (int) $event->EVENT_TYPE_CD)) {
             throw new IpsOperationException('La transición no está permitida por el catálogo de estados IPS.');
         }
         $customsEvents = ['CUSTOMS_PRESENT', 'CUSTOMS_INFO', 'CUSTOMS_RETURN'];
@@ -338,7 +345,7 @@ class IpsWorkflowService
                 || ! $stagePolicy->isUnregisteredDestinationReceiptCandidate($currentPackage))) {
             throw new IpsOperationException('La recepción manual solo aplica a un envío internacional en evento 30, estado 0 y sin destino registrado; confirme además su llegada física.', 409);
         }
-        if ($definition['direction'] === 'I'
+        if (! $manualReceiptConfirmed && $definition['direction'] === 'I'
             && $destinationCountry !== config('ips.destination_country')
             && ! $unregisteredDestinationReceiptConfirmed
             && ! ($customsHold && $destinationCountry === '')) {
@@ -372,9 +379,11 @@ class IpsWorkflowService
             if ($routeMismatchConfirmed && (empty($input['actor_user_pid']) || ! $stagePolicy->isRouteMismatchReceiptCandidate($package, (int) $input['office_cd']))) {
                 throw new IpsOperationException('La confirmación de ruta distinta no corresponde a este paquete y oficina.', 409);
             }
-            $allowedActions = $input['event'] === 'EMG'
-                ? $stagePolicy->actions($package, (int) $input['office_cd'], $routeMismatchConfirmed, $unregisteredDestinationReceiptConfirmed)
-                : $stagePolicy->actions($package, (int) $input['office_cd']);
+            $allowedActions = $manualReceiptConfirmed
+                ? ['EMG']
+                : ($input['event'] === 'EMG'
+                    ? $stagePolicy->actions($package, (int) $input['office_cd'], $routeMismatchConfirmed, $unregisteredDestinationReceiptConfirmed)
+                    : $stagePolicy->actions($package, (int) $input['office_cd']));
             if (! empty($input['cross_office_customs_receipt_confirmed'])) {
                 $crossOfficeAction = $stagePolicy->crossOfficeCustomsReceiptAction($currentPackage, (int) $input['office_cd']);
                 if ($crossOfficeAction !== $input['event'] || empty($input['actor_user_pid']) || empty($input['physical_receipt_confirmed'])) {

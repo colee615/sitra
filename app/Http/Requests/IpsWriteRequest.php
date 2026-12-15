@@ -57,6 +57,7 @@ class IpsWriteRequest extends FormRequest
         return [
             'idempotency_key' => ['required', 'string', 'min:8', 'max:128', 'regex:/^[A-Za-z0-9_.:-]+$/'],
             'codigo' => ['required', 'string', 'max:35', 'regex:/^[A-Z0-9][A-Z0-9-]*$/'],
+            'mailitm_pid' => [$creating || $receptacleAction ? 'prohibited' : 'nullable', 'uuid'],
             'event' => ['required', Rule::in($creating ? ['EMA', 'EMD', 'EMG'] : ($receptacleAction ? $receptacleEvent : array_keys(config('ips.events'))))],
             'occurred_at' => [$delivery ? 'sometimes' : 'required', 'date_format:Y-m-d\TH:i:sP', 'before_or_equal:now'],
             'office_cd' => [$delivery ? 'sometimes' : 'required', 'integer', 'min:0', 'max:32767'],
@@ -77,7 +78,7 @@ class IpsWriteRequest extends FormRequest
             'customs_return_destination_confirmed' => [Rule::prohibitedIf($this->input('event') !== 'CUSTOMS_RETURN'), 'sometimes', 'boolean', 'accepted'],
             'cross_office_customs_receipt_confirmed' => [Rule::prohibitedIf(! in_array($this->input('event'), ['CUSTOMS_HOLD', 'CUSTOMS_RETURN'], true)), 'sometimes', 'boolean', 'accepted'],
             'time_reason' => ['nullable', 'string', 'max:255'],
-            'actor_user_pid' => [$this->input('event') === 'CUSTOMS_HOLD' || $customsDelivery || $confirmBolivianDestination || $this->boolean('cross_office_customs_receipt_confirmed') || $this->boolean('route_mismatch_confirmed') ? 'required' : 'sometimes', 'integer', 'min:1', 'max:32767'],
+            'actor_user_pid' => [$this->input('event') === 'CUSTOMS_HOLD' || $customsDelivery || $confirmBolivianDestination || $this->boolean('cross_office_customs_receipt_confirmed') || $this->boolean('route_mismatch_confirmed') || $this->boolean('manual_receipt_confirmed') ? 'required' : 'sometimes', 'integer', 'min:1', 'max:32767'],
             'external_actor_id' => ['sometimes', 'string', 'max:80'],
             'physical_receipt_confirmed' => [
                 Rule::excludeIf(! in_array($this->input('event'), ['EMG', 'EMR', 'EMD', 'CUSTOMS_INFO', 'CUSTOMS_HOLD', 'CUSTOMS_RETURN', 'RECEPTACLE_RECEIVE'], true)),
@@ -86,6 +87,7 @@ class IpsWriteRequest extends FormRequest
                 'boolean', 'accepted',
             ],
             'route_mismatch_confirmed' => [Rule::prohibitedIf($this->input('event') !== 'EMG'), 'sometimes', 'boolean', 'accepted'],
+            'manual_receipt_confirmed' => [Rule::prohibitedIf($creating || $this->input('event') !== 'EMG'), 'sometimes', 'boolean', 'accepted'],
             'unregistered_destination_receipt_confirmed' => [Rule::prohibitedIf($this->input('event') !== 'EMG'), 'sometimes', 'boolean', 'accepted'],
             'bolivian_destination_confirmed' => [Rule::prohibitedIf($creating || $this->input('event') !== 'EMG'), 'sometimes', 'boolean', 'accepted'],
             'physical_return_confirmed' => [Rule::excludeIf($this->input('event') !== 'HANDOVER_AGENT'), 'sometimes', 'boolean', 'accepted'],

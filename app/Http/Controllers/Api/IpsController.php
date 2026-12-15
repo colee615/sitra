@@ -91,10 +91,13 @@ class IpsController extends Controller
 
     public function show(Request $request, string $codigo, IpsRepository $ips, IpsOperationService $operations)
     {
-        $filters = $request->validate(['office_cd' => ['nullable', 'integer', 'min:0', 'max:32767']]);
+        $filters = $request->validate([
+            'office_cd' => ['nullable', 'integer', 'min:0', 'max:32767'],
+            'mailitm_pid' => ['nullable', 'uuid'],
+        ]);
         return $this->respond(function () use ($codigo, $ips, $operations, $filters) {
             $code = strtoupper(trim($codigo));
-            $detail = $ips->detail($code);
+            $detail = $ips->detail($code, $filters['mailitm_pid'] ?? null);
             // IPS event 37 does not distinguish home delivery from counter pickup.
             // SITRA records that choice with each successful EMI operation.
             $detail['package']['delivery_mode'] = $operations->deliveryModesForCodes([$code])[$code] ?? null;

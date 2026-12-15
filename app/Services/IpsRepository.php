@@ -607,10 +607,15 @@ class IpsRepository
         ];
     }
 
-    public function find(string $code, bool $lock = false): ?object
+    public function find(string $code, bool $lock = false, ?string $mailitmPid = null): ?object
     {
-        $query = $this->connection()->table('dbo.L_MAILITMS')
-            ->where(fn ($q) => $q->where('MAILITM_FID', $code)->orWhere('MAILITM_LOCAL_ID', $code));
+        $query = $this->connection()->table('dbo.L_MAILITMS');
+        if ($mailitmPid !== null) {
+            $query->where('MAILITM_PID', $mailitmPid)
+                ->where(fn ($q) => $q->where('MAILITM_FID', $code)->orWhere('MAILITM_LOCAL_ID', $code));
+        } else {
+            $query->where(fn ($q) => $q->where('MAILITM_FID', $code)->orWhere('MAILITM_LOCAL_ID', $code));
+        }
         if ($lock) {
             $query->lockForUpdate();
         }
@@ -620,6 +625,13 @@ class IpsRepository
         }
 
         return $rows->first();
+    }
+
+    public function countByIdentifier(string $code): int
+    {
+        return $this->connection()->table('dbo.L_MAILITMS')
+            ->where(fn ($query) => $query->where('MAILITM_FID', $code)->orWhere('MAILITM_LOCAL_ID', $code))
+            ->count();
     }
 
     public function findReceptacle(string $code, bool $lock = false): ?object
@@ -1094,9 +1106,9 @@ class IpsRepository
         }
     }
 
-    public function detail(string $code): array
+    public function detail(string $code, ?string $mailitmPid = null): array
     {
-        $item = $this->find($code);
+        $item = $this->find($code, mailitmPid: $mailitmPid);
         if (! $item) {
             throw new IpsOperationException('Paquete no encontrado en IPS.', 404);
         }
